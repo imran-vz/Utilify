@@ -100,12 +100,14 @@ fn start(mode: Mode) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
 fn status_text(s: &Snapshot) -> AnyElement {
     match &s.status {
         Some(status) => ui::pill(status.clone(), ok()).into_any_element(),
-        None => ui::ui_text(ui::text::SMALL, fg3()).child("off").into_any_element(),
+        None => ui::ui_text(ui::text::SMALL, fg3())
+            .child("off")
+            .into_any_element(),
     }
 }
 
 fn kept_awake(s: &Snapshot) -> String {
-    format!("kept awake {}", format::span_long(s.total.as_secs()))
+    format::kept_awake(s.total.as_secs())
 }
 
 /// Status, one-click choices, and the time kept awake so far.
@@ -125,9 +127,10 @@ pub(super) fn overview_section(s: &super::Snapshot) -> Div {
                 Some(Mode::Indefinite) => seg
                     .child("∞")
                     .tooltip(ui::tip("Indefinitely", Some("⌘I in the menu"))),
-                Some(Mode::For(d)) => seg
-                    .child(format::span(d.as_secs()))
-                    .tooltip(ui::tip(format!("For {}", format::span_long(d.as_secs())), None)),
+                Some(Mode::For(d)) => seg.child(format::span(d.as_secs())).tooltip(ui::tip(
+                    format!("For {}", format::span_long(d.as_secs())),
+                    None,
+                )),
                 Some(_) => seg
                     .child(ui::icon("file-down", 15., fg2()))
                     .tooltip(ui::tip("While a file downloads", None)),
@@ -306,13 +309,15 @@ pub(super) fn tab(s: &super::Snapshot, cx: &mut App) -> Div {
                     Some(pick(set_until, None, Some(until_step(until, true)))),
                 ))
                 .child(
-                    ui::small_button("awake-until-start", "Start", true).on_click(start(Mode::Until(until))),
+                    ui::small_button("awake-until-start", "Start", true)
+                        .on_click(start(Mode::Until(until))),
                 ),
         ))
         .child(row(
             "While a file downloads",
             Some("Any download in progress in Downloads".into()),
-            ui::small_button("awake-file", "Start", true).on_click(start(Mode::WhileFileDownloading)),
+            ui::small_button("awake-file", "Start", true)
+                .on_click(start(Mode::WhileFileDownloading)),
         ))
         .child(row(
             "While the network is busy",
@@ -321,7 +326,8 @@ pub(super) fn tab(s: &super::Snapshot, cx: &mut App) -> Div {
                 format::span(awake::NETWORK_GRACE.as_secs()),
                 format::rate(awake::NETWORK_BUSY)
             )),
-            ui::small_button("awake-network", "Start", true).on_click(start(Mode::WhileNetworkBusy)),
+            ui::small_button("awake-network", "Start", true)
+                .on_click(start(Mode::WhileNetworkBusy)),
         ));
 
     let screen_saver_mins = set.awake_screen_saver_mins;
@@ -344,11 +350,13 @@ pub(super) fn tab(s: &super::Snapshot, cx: &mut App) -> Div {
         .child(toggle_row(
             "awake-allow-closed",
             "Allow sleep with the lid closed",
-            Some(if s.power.on_battery && !set.awake_allow_closed_display_sleep {
-                "On battery now: macOS sleeps on lid close until you plug in".into()
-            } else {
-                "Blocking it only works on AC power".into()
-            }),
+            Some(
+                if s.power.on_battery && !set.awake_allow_closed_display_sleep {
+                    "On battery now: macOS sleeps on lid close until you plug in".into()
+                } else {
+                    "Blocking it only works on AC power".into()
+                },
+            ),
             set.awake_allow_closed_display_sleep,
             true,
             |s| s.awake_allow_closed_display_sleep = !s.awake_allow_closed_display_sleep,
@@ -384,7 +392,7 @@ pub(super) fn tab(s: &super::Snapshot, cx: &mut App) -> Div {
             },
         );
 
-    let login = crate::system::login::enabled();
+    let login = crate::system::login::enabled_cached();
     let quick = v_flex()
         .gap(px(6.))
         .child(ui::section_label("Quick settings"))

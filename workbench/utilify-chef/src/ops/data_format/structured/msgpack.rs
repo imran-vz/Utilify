@@ -415,29 +415,17 @@ mod tests {
         assert!(from(&deep).starts_with("Could not decode MessagePack to JSON: "));
     }
 
-    /// Run on a thread as small as the app's.
-    fn small_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
-        std::thread::scope(|s| {
-            std::thread::Builder::new()
-                .stack_size(512 << 10)
-                .spawn_scoped(s, f)
-                .unwrap()
-                .join()
-                .unwrap()
-        })
-    }
-
     #[test]
     fn deep_input_on_small_stacks() {
         let n = 5000;
         let json = format!("{}1{}", "[".repeat(n), "]".repeat(n));
-        let bytes = small_stack(|| to(&json));
+        let bytes = crate::util::small_stack(|| to(&json));
         assert_eq!(bytes, format!("{}01", "91".repeat(n)));
-        assert!(small_stack(|| from(&bytes)).starts_with("[\n    [\n"));
+        assert!(crate::util::small_stack(|| from(&bytes)).starts_with("[\n    [\n"));
         let tagged = format!("{}01", "81a0".repeat(n));
-        assert!(small_stack(|| from(&tagged)).starts_with("{\n    \"\": {"));
+        assert!(crate::util::small_stack(|| from(&tagged)).starts_with("{\n    \"\": {"));
         // Maps keyed by maps: two JSON arrays each.
         let keyed = format!("{}{}", "81".repeat(n), "01".repeat(n + 1));
-        assert!(small_stack(|| from(&keyed)).starts_with("[\n    [\n        [\n"));
+        assert!(crate::util::small_stack(|| from(&keyed)).starts_with("[\n    [\n        [\n"));
     }
 }

@@ -154,7 +154,7 @@ fn handle(request: Request, cx: &mut App) -> Response {
                     name.trim()
                 ))
             } else {
-                Err(preset_name_problem(&name))
+                Err(fans::FanSettings::preset_name_problem(&name))
             }
         }),
         Request::FanRenamePreset { from, to } => fan_presets(cx, |f, _| {
@@ -163,7 +163,7 @@ fn handle(request: Request, cx: &mut App) -> Response {
             } else if f.rename_preset(&from, &to) {
                 Ok(format!("Renamed \"{from}\" to \"{}\"", to.trim()))
             } else {
-                Err(preset_name_problem(&to))
+                Err(fans::FanSettings::preset_name_problem(&to))
             }
         }),
         Request::FanDeletePreset { name } => fan_presets(cx, |f, _| {
@@ -482,14 +482,6 @@ fn fan_presets(
     match outcome {
         Ok(m) => Response::done(m),
         Err(e) => Response::error(e),
-    }
-}
-
-fn preset_name_problem(name: &str) -> String {
-    if name.trim().is_empty() {
-        "Type a name first".into()
-    } else {
-        format!("Can't use \"{}\": it's taken or built in", name.trim())
     }
 }
 

@@ -412,14 +412,14 @@ mod sys {
 }
 
 /// The name the assertions show under in `pmset -g assertions`.
-pub const ASSERTION_NAME: &str = "Utilify: keep awake";
+pub const ASSERTION_NAME: &std::ffi::CStr = c"Utilify: keep awake";
 
 impl Assertion {
     #[cfg(target_os = "macos")]
     pub fn acquire(kind: Kind) -> anyhow::Result<Self> {
         let mut id = 0u32;
         let ret = sys::with_cfstring(kind.name(), |kind| {
-            sys::with_cfstring(c"Utilify: keep awake", |name| {
+            sys::with_cfstring(ASSERTION_NAME, |name| {
                 // SAFETY: both strings are live CFStrings and `id` is a valid
                 // out pointer.
                 unsafe {
@@ -772,7 +772,7 @@ mod tests {
             let pid = format!("pid {}(", std::process::id());
             String::from_utf8_lossy(&out.stdout)
                 .lines()
-                .filter(|l| l.contains(&pid) && l.contains(ASSERTION_NAME))
+                .filter(|l| l.contains(&pid) && l.contains(ASSERTION_NAME.to_str().unwrap()))
                 .map(str::to_owned)
                 .collect::<Vec<_>>()
         };

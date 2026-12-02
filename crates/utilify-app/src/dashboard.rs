@@ -2,9 +2,7 @@
 //! Overview (rates, storage and keep awake at a glance), Network (link, session totals
 //! and the speed test), Storage (used space over time), Awake (keep-awake
 //! sessions, see [`awake`]), Fans (fan control and temperatures, see
-//! [`fans`]) and Settings.
-//! The look follows `design/dashboard-mock.html`; the pieces live in
-//! [`crate::ui`].
+//! [`fans`]) and Settings. The pieces live in [`crate::ui`].
 
 use crate::stats::{self, SpeedTest, Stats};
 use crate::ui::{self, color::*, px, radius};
@@ -246,7 +244,11 @@ impl Dashboard {
         action: Option<(&str, ui::Callback)>,
         cx: &mut Context<Self>,
     ) {
-        let stay = if action.is_some() { UNDO_FOR } else { TOAST_FOR };
+        let stay = if action.is_some() {
+            UNDO_FOR
+        } else {
+            TOAST_FOR
+        };
         self.toast = Some(Toast {
             tone,
             message: message.into(),
@@ -374,7 +376,11 @@ fn rates_section(s: &Snapshot) -> Div {
                     "Download",
                     &format::rate(s.rates.down),
                 ))
-                .child(ui::rate_box("arrow-up", "Upload", &format::rate(s.rates.up))),
+                .child(ui::rate_box(
+                    "arrow-up",
+                    "Upload",
+                    &format::rate(s.rates.up),
+                )),
         )
 }
 
@@ -406,7 +412,8 @@ fn storage_section(s: &Snapshot) -> Div {
                 .gap(px(6.))
                 .child(ui::mono(ui::text::LABEL, fg()).child(format::bytes(d.used())))
                 .child(
-                    ui::mono(ui::text::SMALL, fg3()).child(format!("of {}", format::bytes(d.total))),
+                    ui::mono(ui::text::SMALL, fg3())
+                        .child(format!("of {}", format::bytes(d.total))),
                 ),
         ))
         .child(ui::storage_bar(d.used_fraction(), ui::level_color(level)))
@@ -744,14 +751,11 @@ impl Dashboard {
             .child(ui::section("Storage", None, group(storage)))
             .children(self.settings_extra(s, cx))
             .child(
-                h_flex()
-                    .gap(px(12.))
-                    .child(reset)
-                    .child(
-                        ui::button("quit", format!("Quit {}", utilify_core::PRODUCT_NAME), true)
-                            .tooltip(ui::tip("Fans go back to automatic", Some("⌘Q")))
-                            .on_click(|_, _, cx| cx.quit()),
-                    ),
+                h_flex().gap(px(12.)).child(reset).child(
+                    ui::button("quit", format!("Quit {}", utilify_core::PRODUCT_NAME), true)
+                        .tooltip(ui::tip("Fans go back to automatic", Some("⌘Q")))
+                        .on_click(|_, _, cx| cx.quit()),
+                ),
             )
     }
 
@@ -806,7 +810,11 @@ impl Dashboard {
                 .border_color(card_border())
                 .bg(popover());
             if sensors.is_empty() {
-                v = v.child(ui::ui_text(ui::text::SMALL, fg3()).p(px(6.)).child("Reading sensors…"));
+                v = v.child(
+                    ui::ui_text(ui::text::SMALL, fg3())
+                        .p(px(6.))
+                        .child("Reading sensors…"),
+                );
             }
             for sensor in sensors {
                 let selected = sensor.id == current;
@@ -823,7 +831,10 @@ impl Dashboard {
                         .cursor_pointer()
                         .hover(|s| s.bg(raised()).text_color(fg()))
                         .child(div().flex_1().child(sensor.name.clone()))
-                        .child(ui::mono(ui::text::CAPTION, fg3()).child(format!("{:.0}°C", sensor.celsius)))
+                        .child(
+                            ui::mono(ui::text::CAPTION, fg3())
+                                .child(format!("{:.0}°C", sensor.celsius)),
+                        )
                         .child(
                             div()
                                 .w(px(14.))
@@ -855,7 +866,7 @@ impl Dashboard {
             .border_color(if open { focus() } else { card_border() })
             .text_size(px(ui::text::SMALL))
             .cursor_pointer()
-            .child(crate::tray::interval_label(settings.interval_ms))
+            .child(format::interval(settings.interval_ms))
             .child(ui::icon(
                 if open { "chevron-up" } else { "chevron-down" },
                 12.,
@@ -882,7 +893,7 @@ impl Dashboard {
                     .text_color(if selected { fg() } else { fg2() })
                     .cursor_pointer()
                     .hover(|s| s.bg(raised()).text_color(fg()))
-                    .child(div().flex_1().child(crate::tray::interval_label(ms)))
+                    .child(div().flex_1().child(format::interval(ms)))
                     .child(
                         ui::mono(ui::text::CAPTION, fg3())
                             .child(format!("{} graph", format::span(reach.as_secs()))),
@@ -1076,7 +1087,10 @@ fn speed_test_problem(error: &str, offline: bool) -> (&'static str, String) {
                 .into(),
         );
     }
-    ("The speed test didn't finish", format!("{error}. Try again in a moment."))
+    (
+        "The speed test didn't finish",
+        format!("{error}. Try again in a moment."),
+    )
 }
 
 /// The last result next to the link rate, and latency idle vs under load.
@@ -1656,6 +1670,10 @@ pub fn open(cx: &mut App) {
         return;
     }
     crate::theme::follow_system(cx);
+    crate::system::login::refresh();
+    // The fan thread reads the whole sensor list as soon as it hears this,
+    // rather than at the sampler's next tick.
+    stats::stats(cx).update(cx, |s, _| s.want_fan_sensors(true));
     let placement = crate::placement::below_menu_bar((WIDTH * ui::SCALE) as f64);
     let display_id = placement
         .and_then(|p| p.display_id)
@@ -1663,8 +1681,7 @@ pub fn open(cx: &mut App) {
         .filter(|id| cx.find_display(*id).is_some());
     // Fit the screen: the window is never taller than the room under the
     // menu bar, and the tab's content scrolls inside what's left.
-    let height = placement
-        .map_or(HEIGHT, |p| (p.room as f32 / ui::SCALE).min(HEIGHT));
+    let height = placement.map_or(HEIGHT, |p| (p.room as f32 / ui::SCALE).min(HEIGHT));
     let body_max_h = height - CHROME_H;
     let origin = placement
         // Screen coordinates, so not scaled.

@@ -592,7 +592,10 @@ mod tests {
             r,
             Response::Err("busy: the SMC didn't take the target speed yet".into())
         );
-        assert_eq!(c.handle(1, Request::Auto(Fans::All), Instant::now()), Response::Ok);
+        assert_eq!(
+            c.handle(1, Request::Auto(Fans::All), Instant::now()),
+            Response::Ok
+        );
         assert!(c.held().is_empty());
         assert_eq!(smc.get_f64(key("F0Md")), Some(0.0));
         assert_eq!(smc.get_f64(FTST), Some(0.0));

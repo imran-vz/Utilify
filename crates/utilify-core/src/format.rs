@@ -121,6 +121,14 @@ pub fn span_long(secs: u64) -> String {
     parts.join(" ")
 }
 
+/// The keep-awake total: `kept awake 3 h 20 min`, or `not kept awake yet`.
+pub fn kept_awake(secs: u64) -> String {
+    match secs {
+        0 => "not kept awake yet".into(),
+        s => format!("kept awake {}", span_long(s)),
+    }
+}
+
 /// A refresh interval: `0.5 s`, `2 s`.
 pub fn interval(ms: u64) -> String {
     if ms.is_multiple_of(1000) {
@@ -143,6 +151,18 @@ pub fn countdown(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kept_awake_totals() {
+        assert_eq!(kept_awake(0), "not kept awake yet");
+        assert_eq!(kept_awake(12_000), "kept awake 3 h 20 min");
+    }
+
+    #[test]
+    fn intervals() {
+        assert_eq!(interval(500), "0.5 s");
+        assert_eq!(interval(2000), "2 s");
+    }
 
     #[test]
     fn formats_bytes() {

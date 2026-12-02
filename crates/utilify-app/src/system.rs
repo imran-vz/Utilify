@@ -42,6 +42,8 @@ pub fn running_apps() -> Vec<RunningApp> {
 #[cfg(target_os = "macos")]
 pub mod login {
     use objc2_service_management::{SMAppService, SMAppServiceStatus};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
 
     fn service() -> Option<objc2::rc::Retained<SMAppService>> {
         // macOS 11 and 12 don't have the class; messaging it would crash.
@@ -60,28 +62,76 @@ pub mod login {
         )
     }
 
-    /// [`enabled`], at most [`CACHE_FOR`] old. Asking the system takes
-    /// about 100 ms, too slow for every `utilifyctl` snapshot; [`set`]
-    /// clears it, so changes made in Utilify show at once.
+    /// [`enabled`] without the wait. Asking the system is an XPC round trip
+    /// (30 to 100 ms), too slow for a render, a tick or a `utilifyctl`
+    /// snapshot, so this answers from the last reading and, once that is
+    /// [`CACHE_FOR`] old or [`refresh`] asked for it, reads again on a
+    /// thread of its own. Only the very first call waits.
     pub fn enabled_cached() -> Option<bool> {
-        use std::time::Instant;
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        match *cache {
-            Some((at, v)) if at.elapsed() < CACHE_FOR => v,
-            _ => {
+        match cache.read_at {
+            None => {
                 let v = enabled();
-                *cache = Some((Instant::now(), v));
+                cache.value = v;
+                cache.read_at = Some(Instant::now());
                 v
+            }
+            Some(at) => {
+                if at.elapsed() >= CACHE_FOR {
+                    reread(&mut cache);
+                }
+                cache.value
             }
         }
     }
 
-    const CACHE_FOR: std::time::Duration = std::time::Duration::from_secs(30);
-    static CACHE: std::sync::Mutex<Option<(std::time::Instant, Option<bool>)>> =
-        std::sync::Mutex::new(None);
+    /// Read again in the background, because someone is about to look
+    /// (the pointer is on the status item, the dashboard opened).
+    pub fn refresh() {
+        reread(&mut CACHE.lock().unwrap_or_else(|e| e.into_inner()));
+    }
 
+    fn reread(cache: &mut Cache) {
+        if cache.rereading {
+            return;
+        }
+        cache.rereading = true;
+        let generation = cache.generation;
+        let spawned = std::thread::Builder::new()
+            .name("login-item".into())
+            .spawn(move || {
+                let v = enabled();
+                let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                cache.rereading = false;
+                // A `set` while this ran knows better.
+                if cache.generation == generation {
+                    cache.value = v;
+                    cache.read_at = Some(Instant::now());
+                }
+            });
+        if spawned.is_err() {
+            cache.rereading = false;
+        }
+    }
+
+    struct Cache {
+        value: Option<bool>,
+        read_at: Option<Instant>,
+        rereading: bool,
+        /// Bumped by [`set`].
+        generation: u64,
+    }
+
+    const CACHE_FOR: Duration = Duration::from_secs(60);
+    static CACHE: Mutex<Cache> = Mutex::new(Cache {
+        value: None,
+        read_at: None,
+        rereading: false,
+        generation: 0,
+    });
+
+    /// Turn it on or off; the cache takes the new state at once.
     pub fn set(on: bool) -> anyhow::Result<()> {
-        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let s = service().ok_or_else(|| anyhow::anyhow!("needs macOS 13 or later"))?;
         // SAFETY: plain calls on the main app's service.
         let result = unsafe {
@@ -91,7 +141,19 @@ pub mod login {
                 s.unregisterAndReturnError()
             }
         };
-        result.map_err(|e| anyhow::anyhow!("{}", e.localizedDescription()))
+        match result {
+            Ok(()) => {
+                let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                cache.value = Some(on);
+                cache.read_at = Some(Instant::now());
+                cache.generation += 1;
+                Ok(())
+            }
+            Err(e) => {
+                refresh();
+                Err(anyhow::anyhow!("{}", e.localizedDescription()))
+            }
+        }
     }
 }
 
@@ -104,6 +166,8 @@ pub mod login {
     pub fn enabled_cached() -> Option<bool> {
         None
     }
+
+    pub fn refresh() {}
 
     pub fn set(_on: bool) -> anyhow::Result<()> {
         anyhow::bail!("unsupported")

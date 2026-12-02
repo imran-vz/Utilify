@@ -340,7 +340,6 @@ mod tests {
             let deep = format!("{}{}", "!(".repeat(5000), ")".repeat(5000));
             assert!(run(&RISON_DECODE, &deep, "Decode").starts_with("Rison Decode - nesting"));
         };
-        let thread = std::thread::Builder::new().stack_size(512 << 10).spawn(run);
-        assert!(thread.unwrap().join().is_ok());
+        crate::util::small_stack(run);
     }
 }

@@ -11,9 +11,7 @@ name = "utilify_chef"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-regex = "1"
 unicode-normalization = "0.1"
-miniz_oxide = "0.8"
 
 # Spec-first codecs from the utilify-codecs repository (sibling checkout).
 utilify-js-json = { path = "../../../utilify-codecs/crates/utilify-js-json", features = ["serde_json"] }
@@ -56,3 +54,4 @@ regress = { version = "0.12", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 regex = "1"
+miniz_oxide = "0.8"

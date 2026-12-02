@@ -105,6 +105,20 @@ pub fn strip_delim(data: &str, token: &str) -> String {
     }
 }
 
+/// Runs `f` on a 512 KiB stack, the size the workbench gives operations, so
+/// tests catch deep input that would overflow it. Panics if `f` does.
+#[cfg(test)]
+pub fn small_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(512 << 10)
+            .spawn_scoped(s, f)
+            .unwrap()
+            .join()
+            .unwrap()
+    })
+}
+
 /// JavaScript's `\s` and what `String.prototype.trim` removes: its
 /// WhiteSpace and LineTerminator characters. Unlike [`char::is_whitespace`],
 /// U+FEFF is one and U+0085 is not.

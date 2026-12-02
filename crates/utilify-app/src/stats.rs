@@ -8,19 +8,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use utilify_core::alerts::{
+    AlertEvent, AlertInputs, AlertKind, Alerts, AwakeInputs, FanInputs, StorageInputs, Thermal,
+};
 use utilify_core::awake::{
     self, Activation, Assertions, KeepAwake, Kind, Mode, ScreenSaverGate, Session, Signals,
 };
 use utilify_core::disk_history::{self, DiskHistory};
 use utilify_core::fans::client::HelperPaths;
-use utilify_core::fans::service::{FanService, FanSnapshot};
+use utilify_core::fans::service::{FanService, FanSnapshot, SensorDemand};
 use utilify_core::fans::{self, FanSettings};
 use utilify_core::health::{self, Check, Health};
 use utilify_core::monitor::Monitor;
 use utilify_core::power::{self, PowerState};
-use utilify_core::alerts::{
-    AlertEvent, AlertInputs, AlertKind, Alerts, AwakeInputs, FanInputs, StorageInputs, Thermal,
-};
 use utilify_core::settings::{self, Settings};
 use utilify_core::speedtest::{self, SpeedTestResult};
 use utilify_smc::FanInfo;
@@ -123,7 +123,7 @@ pub struct Stats {
     fan_settings_path: Option<PathBuf>,
     fan_service: Option<FanService>,
     /// Last sensor demand sent to the fan thread.
-    fan_sensors_wanted: bool,
+    fan_sensors_wanted: SensorDemand,
     /// When `utilifyctl` last asked for the sensors; they're read for a
     /// while after ([`crate::control::SENSORS_FOR`]).
     pub cli_sensors_at: Option<Instant>,
@@ -179,7 +179,7 @@ impl Stats {
                 .unwrap_or_default(),
             fan_settings_path,
             fan_service: None,
-            fan_sensors_wanted: false,
+            fan_sensors_wanted: SensorDemand::None,
             cli_sensors_at: None,
             power: power::read(),
             power_read_at: Some(Instant::now()),
@@ -385,7 +385,7 @@ impl Stats {
                 "No reading yet",
             ),
         };
-        let login = match crate::system::login::enabled() {
+        let login = match crate::system::login::enabled_cached() {
             Some(true) => check("login-item", "Launch at login", Health::Ok, "On"),
             Some(false) => check("login-item", "Launch at login", Health::Ok, "Off"),
             None => check(
@@ -448,14 +448,22 @@ impl Stats {
         cx.notify();
     }
 
-    /// Have the fan thread read the sensors every tick (for the dashboard
-    /// or the menu-bar temperature), or only when a curve needs them.
-    pub fn want_fan_sensors(&mut self, on: bool) {
-        if on != self.fan_sensors_wanted
+    /// Which sensors the fan thread reads every tick: all of them for the
+    /// dashboard and `utilifyctl`, the one the menu bar shows, or (when
+    /// nothing shows them) only what a fan curve needs.
+    pub fn want_fan_sensors(&mut self, all: bool) {
+        let demand = if all {
+            SensorDemand::All
+        } else if self.settings.show_temp {
+            SensorDemand::Only(vec![self.settings.menu_temp_sensor.clone()])
+        } else {
+            SensorDemand::None
+        };
+        if demand != self.fan_sensors_wanted
             && let Some(service) = &self.fan_service
         {
-            service.want_sensors(on);
-            self.fan_sensors_wanted = on;
+            service.want_sensors(demand.clone());
+            self.fan_sensors_wanted = demand;
         }
     }
 
@@ -486,7 +494,10 @@ impl Stats {
         }
         self.read_power(now);
         self.retry_saves(now);
-        for event in self.alerts.tick(&self.alert_inputs(now), &self.settings.alert_prefs()) {
+        for event in self
+            .alerts
+            .tick(&self.alert_inputs(now), &self.settings.alert_prefs())
+        {
             match event {
                 AlertEvent::Post(a) => out.post.push(SystemNotification {
                     tag: a.kind.tag().into(),
@@ -573,7 +584,8 @@ impl Stats {
         let cancel = Arc::new(AtomicBool::new(false));
         self.speed_test_cancel = Some(cancel.clone());
         self.speed_test_runs += 1;
-        self.speed_test_before_run = std::mem::replace(&mut self.speed_test_run, self.speed_test_runs);
+        self.speed_test_before_run =
+            std::mem::replace(&mut self.speed_test_run, self.speed_test_runs);
         self.speed_test_before = std::mem::replace(
             &mut self.speed_test,
             SpeedTest::Running {

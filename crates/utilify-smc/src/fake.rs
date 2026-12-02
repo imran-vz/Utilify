@@ -80,10 +80,6 @@ impl FakeSmc {
         self.state.borrow().writes.clone()
     }
 
-    pub fn clear_writes(&self) {
-        self.state.borrow_mut().writes.clear();
-    }
-
     /// Make every write fail as it does without root.
     pub fn deny_writes(&self, deny: bool) {
         self.state.borrow_mut().deny_writes = deny;

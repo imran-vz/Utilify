@@ -22,7 +22,10 @@ fn tone(h: Health) -> Tone {
 
 /// Failing self-checks.
 fn failing(s: &Snapshot) -> Vec<&Check> {
-    s.health.iter().filter(|c| c.status == Health::Fail).collect()
+    s.health
+        .iter()
+        .filter(|c| c.status == Health::Fail)
+        .collect()
 }
 
 /// A dot on the Settings tab when a check fails or a problem is open.
@@ -78,9 +81,8 @@ impl Dashboard {
                 title,
                 vec![ui::note(detail)],
                 vec![
-                    ui::banner_button("show-health", "Show details").on_click(cx.listener(
-                        |this, _, _, cx| this.set_tab(Tab::Settings, cx),
-                    )),
+                    ui::banner_button("show-health", "Show details")
+                        .on_click(cx.listener(|this, _, _, cx| this.set_tab(Tab::Settings, cx))),
                 ],
             ));
         }
@@ -114,7 +116,11 @@ impl Dashboard {
         };
         let run = ui::small_button(
             "run-health",
-            if s.health_running { "Checking…" } else { "Check now" },
+            if s.health_running {
+                "Checking…"
+            } else {
+                "Check now"
+            },
             !s.health_running,
         )
         .when(!s.health_running, |b| {
@@ -140,8 +146,11 @@ impl Dashboard {
         for c in checks {
             let t = tone(c.status);
             let fix = c.fix.map(|fix| {
-                ui::banner_button(SharedString::from(format!("fix-{}", c.id)), "Show in Finder")
-                    .on_click(move |_, _, cx| run_fix(fix, cx))
+                ui::banner_button(
+                    SharedString::from(format!("fix-{}", c.id)),
+                    "Show in Finder",
+                )
+                .on_click(move |_, _, cx| run_fix(fix, cx))
             });
             rows.push(
                 h_flex()
@@ -166,9 +175,8 @@ impl Dashboard {
 /// Carry out a check's suggested fix.
 pub(super) fn run_fix(fix: &str, cx: &App) {
     if fix == health::FIX_REVEAL_DATA_DIR
-        && let Some(dir) = utilify_core::settings::default_path().and_then(|p| {
-            p.parent().map(|d| d.to_path_buf())
-        })
+        && let Some(dir) =
+            utilify_core::settings::default_path().and_then(|p| p.parent().map(|d| d.to_path_buf()))
     {
         let _ = std::fs::create_dir_all(&dir);
         cx.open_with_system(&dir);
@@ -224,7 +232,10 @@ fn notifications(set: &Settings) -> Div {
         notify_row(
             "notify-low-battery",
             "Low battery while kept awake",
-            &format!("At {low}% and again at {}%", set.alert_prefs().critical_battery_pct),
+            &format!(
+                "At {low}% and again at {}%",
+                set.alert_prefs().critical_battery_pct
+            ),
             set.notify_low_battery_awake,
             all,
             |s| s.notify_low_battery_awake = !s.notify_low_battery_awake,

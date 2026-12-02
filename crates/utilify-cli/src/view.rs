@@ -213,8 +213,7 @@ fn storage_line(c: &Ctx, s: &Snapshot) -> Vec<String> {
 
 fn awake_line(c: &Ctx, s: &Snapshot) -> Vec<String> {
     let a = &s.awake;
-    let total =
-        c.p.dim(format!("kept awake {}", format::span_long(a.total_secs)));
+    let total = c.p.dim(format::kept_awake(a.total_secs));
     let Some(sess) = &a.session else {
         return vec![format!("{IN}{} {}  {total}", c.p.dim("○"), c.p.dim("off"))];
     };

@@ -208,9 +208,11 @@ fn banners(s: &Snapshot, power: &PowerState, cx: &mut Context<Dashboard>) -> Vec
                 "Full speed drains the battery noticeably faster. Utilify reminds you \
                  every hour while it lasts.",
             )],
-            vec![ui::banner_button("battery-fans-auto", "Set to Automatic").on_click(
-                |_, _, cx| crate::update_fan_settings(cx, |s, _| s.active = Active::Automatic),
-            )],
+            vec![
+                ui::banner_button("battery-fans-auto", "Set to Automatic").on_click(|_, _, cx| {
+                    crate::update_fan_settings(cx, |s, _| s.active = Active::Automatic)
+                }),
+            ],
         ));
     }
     out
@@ -296,7 +298,9 @@ fn presets(d: &Dashboard, s: &Snapshot, cx: &mut Context<Dashboard>) -> Div {
                         .whitespace_nowrap()
                         .child(title),
                 )
-                .children(detail.map(|d| ui::ui_text(ui::text::CAPTION, fg3()).child(d.to_string())))
+                .children(
+                    detail.map(|d| ui::ui_text(ui::text::CAPTION, fg3()).child(d.to_string())),
+                )
         };
     let mut list = v_flex()
         .gap(px(2.))
@@ -344,14 +348,14 @@ fn presets(d: &Dashboard, s: &Snapshot, cx: &mut Context<Dashboard>) -> Div {
                         "pencil",
                         "Rename",
                     )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.fan_renaming = Some(rename.clone());
-                            this.fan_hint = None;
-                            let value = rename.clone();
-                            this.preset_name
-                                .update(cx, |st, cx| st.set_value(value, window, cx));
-                            cx.notify();
-                        })),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.fan_renaming = Some(rename.clone());
+                        this.fan_hint = None;
+                        let value = rename.clone();
+                        this.preset_name
+                            .update(cx, |st, cx| st.set_value(value, window, cx));
+                        cx.notify();
+                    })),
                 )
                 .child(
                     icon_action(
@@ -364,11 +368,10 @@ fn presets(d: &Dashboard, s: &Snapshot, cx: &mut Context<Dashboard>) -> Div {
                         let before = crate::stats::stats(cx).read(cx).fan_settings.clone();
                         let name = delete.clone();
                         crate::update_fan_settings(cx, move |s, _| s.delete_preset(&name));
-                        let undo: ui::Callback =
-                            std::rc::Rc::new(move |_, cx| {
-                                let before = before.clone();
-                                crate::update_fan_settings(cx, move |s, _| *s = before);
-                            });
+                        let undo: ui::Callback = std::rc::Rc::new(move |_, cx| {
+                            let before = before.clone();
+                            crate::update_fan_settings(cx, move |s, _| *s = before);
+                        });
                         this.show_toast(
                             Tone::Ok,
                             format!("Deleted \"{}\"", delete),
@@ -457,11 +460,7 @@ impl Dashboard {
             self.preset_name
                 .update(cx, |st, cx| st.set_value("", window, cx));
         } else {
-            self.fan_hint = Some(if name.is_empty() {
-                "Type a name first".into()
-            } else {
-                format!("Can't use \"{name}\": it's taken or built in").into()
-            });
+            self.fan_hint = Some(FanSettings::preset_name_problem(&name).into());
         }
         crate::tray::update(stats.read(cx));
         cx.notify();
@@ -582,7 +581,11 @@ fn fan_row(f: &FanStatus, sensors: &[Sensor], ready: bool) -> Div {
             Some(
                 h_flex()
                     .gap(px(12.))
-                    .child(ui::ui_text(ui::text::SMALL, fg2()).w(px(84.)).child("Speed"))
+                    .child(
+                        ui::ui_text(ui::text::SMALL, fg2())
+                            .w(px(84.))
+                            .child("Speed"),
+                    )
                     .child(ui::stepper(
                         format!("fan{i}-rpm"),
                         rpm(*value),
@@ -685,10 +688,18 @@ fn fan_row(f: &FanStatus, sensors: &[Sensor], ready: bool) -> Div {
             h_flex()
                 .justify_between()
                 .items_baseline()
-                .child(ui::ui_text(ui::text::LABEL, fg()).font_weight(FontWeight::MEDIUM).child(f.name.clone()))
+                .child(
+                    ui::ui_text(ui::text::LABEL, fg())
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(f.name.clone()),
+                )
                 .child(ui::mono(ui::text::LABEL, fg()).child(rpm(info.current))),
         )
-        .child(ui::dotted(caption).text_size(px(ui::text::CAPTION)).text_color(fg3()))
+        .child(
+            ui::dotted(caption)
+                .text_size(px(ui::text::CAPTION))
+                .text_color(fg3()),
+        )
         .child(
             div()
                 .when(!ready, |d| d.opacity(0.45))
@@ -724,10 +735,11 @@ fn sensor_list(sensors: &[Sensor], read_at: Option<std::time::Instant>) -> Div {
         } else {
             ("Reading sensors…", "The first reading takes a moment.")
         };
-        return v_flex()
-            .gap(px(8.))
-            .child(head)
-            .child(ui::empty_state("thermometer", title, detail));
+        return v_flex().gap(px(8.)).child(head).child(ui::empty_state(
+            "thermometer",
+            title,
+            detail,
+        ));
     }
     let mut list = v_flex().gap(px(4.));
     let mut group = None;
@@ -760,7 +772,10 @@ pub(super) fn tab(d: &Dashboard, s: &super::Snapshot, cx: &mut Context<Dashboard
     let mut fans_list = v_flex().gap(px(18.));
     if f.fans.fans.is_empty() {
         let (title, detail) = if f.fans.read_at.is_some() {
-            ("No fans", "This Mac is fanless, or doesn't report its fans.")
+            (
+                "No fans",
+                "This Mac is fanless, or doesn't report its fans.",
+            )
         } else {
             ("Reading fans…", "The first reading takes a moment.")
         };

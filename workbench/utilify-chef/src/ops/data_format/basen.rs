@@ -7,7 +7,7 @@
 //! `byteArray` output (some decoders can produce values outside 0-255).
 
 use super::CATEGORY;
-use crate::util::expand_alph_range;
+use crate::util::{expand_alph_range, js_is_space};
 use crate::{OpError, Operation};
 
 mod base32;
@@ -111,21 +111,6 @@ fn all_unique(units: &[u16]) -> bool {
 fn keep_only(data: &[u16], keep: &[u16]) -> Vec<u16> {
     let set: std::collections::HashSet<u16> = keep.iter().copied().collect();
     data.iter().copied().filter(|c| set.contains(c)).collect()
-}
-
-/// JavaScript's `\s` (and what `String.prototype.trim` removes).
-fn js_is_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-    )
 }
 
 /// `new TextDecoder().decode(bytes)` (fatal or not): a leading BOM is

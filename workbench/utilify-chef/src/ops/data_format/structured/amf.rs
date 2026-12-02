@@ -910,28 +910,16 @@ mod tests {
         ));
     }
 
-    /// Run on a thread as small as the app's.
-    fn small_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
-        std::thread::scope(|s| {
-            std::thread::Builder::new()
-                .stack_size(512 << 10)
-                .spawn_scoped(s, f)
-                .unwrap()
-                .join()
-                .unwrap()
-        })
-    }
-
     #[test]
     fn deep_input_does_not_overflow() {
         let n = 4000;
         let arrays = format!("{}1{}", "[".repeat(n), "]".repeat(n));
-        let amf0 = small_stack(|| encode("AMF0", &arrays));
+        let amf0 = crate::util::small_stack(|| encode("AMF0", &arrays));
         let want = format!("{}003ff0000000000000", "0a00000001".repeat(n));
         assert_eq!(amf0, want);
         // Inner objects reuse the traits and the member name by reference.
         let objects = format!("{}1{}", "{\"a\":".repeat(n), "}".repeat(n));
-        let amf3 = small_stack(|| encode("AMF3", &objects));
+        let amf3 = crate::util::small_stack(|| encode("AMF3", &objects));
         assert_eq!(
             amf3,
             format!("0a0b010361{}0401{}", "0a0100".repeat(n - 1), "01".repeat(n))
@@ -944,15 +932,18 @@ mod tests {
                 .map(|v| super::super::js::stringify_compact(&Js::from(v)))
         });
         assert_eq!(back.unwrap().unwrap().unwrap(), objects);
-        assert!(small_stack(|| decode("AMF0", &amf0)).starts_with("{\n    \"marker\": 10,"));
+        assert!(
+            crate::util::small_stack(|| decode("AMF0", &amf0))
+                .starts_with("{\n    \"marker\": 10,")
+        );
         let too_deep = "0a00000001".repeat(MAX_DEPTH + 1);
         assert_eq!(
-            small_stack(|| decode("AMF0", &too_deep)),
+            crate::util::small_stack(|| decode("AMF0", &too_deep)),
             format!("AMF Decode - nesting deeper than {MAX_DEPTH} at offset 25000")
         );
         let too_deep = "0a13010361".repeat(MAX_DEPTH + 1);
         assert!(
-            small_stack(|| decode("AMF3", &too_deep))
+            crate::util::small_stack(|| decode("AMF3", &too_deep))
                 .starts_with(&format!("AMF Decode - nesting deeper than {MAX_DEPTH}"))
         );
     }

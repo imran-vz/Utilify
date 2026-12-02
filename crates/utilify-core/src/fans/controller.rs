@@ -337,8 +337,9 @@ impl FanController {
         });
         if let Some((since, last)) = &mut self.tripped {
             match &reading {
-                Some(r) if r.celsius < GUARD_RELEASE_C
-                    && now.saturating_duration_since(*since) >= GUARD_HOLD =>
+                Some(r)
+                    if r.celsius < GUARD_RELEASE_C
+                        && now.saturating_duration_since(*since) >= GUARD_HOLD =>
                 {
                     log::info!("Cooled to {:.0}°C: fan controls back on", r.celsius);
                     self.tripped = None;
@@ -399,9 +400,7 @@ impl FanController {
                     })
                 }
                 (Some(rpm), sent) => {
-                    if waiting
-                        || matches!(sent, Sent::Rpm(r) if (r - rpm).abs() < DEADBAND_RPM)
-                    {
+                    if waiting || matches!(sent, Sent::Rpm(r) if (r - rpm).abs() < DEADBAND_RPM) {
                         continue;
                     }
                     if let Some(t) = slot.last_set
@@ -530,7 +529,12 @@ impl FanController {
 fn watched(sensors: &[Sensor]) -> Option<&Sensor> {
     sensors
         .iter()
-        .filter(|s| matches!(s.group, SensorGroup::Cpu | SensorGroup::Gpu | SensorGroup::Soc))
+        .filter(|s| {
+            matches!(
+                s.group,
+                SensorGroup::Cpu | SensorGroup::Gpu | SensorGroup::Soc
+            )
+        })
         .max_by(|a, b| a.celsius.total_cmp(&b.celsius))
 }
 
@@ -623,7 +627,12 @@ mod tests {
         let h = FakeHelper::two_fans();
         let mut c = controller(&h);
         let t = Instant::now();
-        c.tick(&reading(), &cpu(50.0), &custom(vec![Control::Constant(2000.0)]), t);
+        c.tick(
+            &reading(),
+            &cpu(50.0),
+            &custom(vec![Control::Constant(2000.0)]),
+            t,
+        );
         // A quick change from the UI, 100 ms later: held back.
         let s = custom(vec![Control::Constant(2500.0)]);
         let r = c.tick(&reading(), &cpu(50.0), &s, t + Duration::from_millis(100));
@@ -699,7 +708,12 @@ mod tests {
         let r = c.tick(&reading(), &cpu(50.0), &s, Instant::now());
         assert_eq!(c.status(), &HelperStatus::NotInstalled);
         assert_eq!(r.fans[0].target, None);
-        let r = c.tick(&reading(), &cpu(50.0), &FanSettings::default(), Instant::now());
+        let r = c.tick(
+            &reading(),
+            &cpu(50.0),
+            &FanSettings::default(),
+            Instant::now(),
+        );
         assert_eq!(c.status(), &HelperStatus::NotInstalled);
         assert_eq!(r.fans.len(), 2);
     }
@@ -795,7 +809,13 @@ mod tests {
         let s = custom(vec![Control::Constant(2000.0)]);
         let r = c.tick(&reading(), &[], &s, Instant::now());
         assert_eq!(r.fans[0].target, None);
-        assert!(r.fans[0].issue.as_deref().unwrap().contains("no temperature"));
+        assert!(
+            r.fans[0]
+                .issue
+                .as_deref()
+                .unwrap()
+                .contains("no temperature")
+        );
         assert!(!c.holding());
     }
 
@@ -855,7 +875,13 @@ mod tests {
         assert!(c.taking_over());
         assert_eq!(c.error(), None);
         assert_eq!(r.retry_in, Some(RETRY_BUSY));
-        assert!(!c.foreign_control(&FanReading { forced: true, ..reading() }, t));
+        assert!(!c.foreign_control(
+            &FanReading {
+                forced: true,
+                ..reading()
+            },
+            t
+        ));
         c.tick(&reading(), &cpu(50.0), &s, t + Duration::from_secs(1));
         assert!(c.taking_over());
         c.tick(&reading(), &cpu(50.0), &s, t + Duration::from_secs(2));
@@ -864,7 +890,13 @@ mod tests {
         // Fan 1 waited while fan 0 was being handed over.
         assert_eq!(
             h.wait_for(5),
-            ["HELLO 1", "SET 0 5000", "SET 0 5000", "SET 0 5000", "SET 1 5000"]
+            [
+                "HELLO 1",
+                "SET 0 5000",
+                "SET 0 5000",
+                "SET 0 5000",
+                "SET 1 5000"
+            ]
         );
     }
 
@@ -890,11 +922,23 @@ mod tests {
         // Fan 0 back to automatic while it's still being handed over.
         let one = custom(vec![Control::Auto, Control::Constant(2000.0)]);
         c.tick(&reading(), &cpu(50.0), &one, t + Duration::from_secs(1));
-        c.tick(&reading(), &cpu(50.0), &FanSettings::default(), t + Duration::from_secs(2));
+        c.tick(
+            &reading(),
+            &cpu(50.0),
+            &FanSettings::default(),
+            t + Duration::from_secs(2),
+        );
         assert!(!c.holding());
         assert_eq!(
             h.wait_for(6),
-            ["HELLO 1", "SET 0 2000", "AUTO 0", "SET 1 2000", "AUTO ALL", "<closed>"]
+            [
+                "HELLO 1",
+                "SET 0 2000",
+                "AUTO 0",
+                "SET 1 2000",
+                "AUTO ALL",
+                "<closed>"
+            ]
         );
     }
 

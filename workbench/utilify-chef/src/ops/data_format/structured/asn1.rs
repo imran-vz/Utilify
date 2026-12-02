@@ -62,7 +62,7 @@ pub static PARSE_ASN1_HEX_STRING: Operation = Operation {
         let hex: Vec<u16> = input
             .text()
             .chars()
-            .filter(|c| !is_js_space(*c))
+            .filter(|c| !crate::util::js_is_space(*c))
             .collect::<String>()
             .encode_utf16()
             .collect();
@@ -75,21 +75,6 @@ pub static PARSE_ASN1_HEX_STRING: Operation = Operation {
             .map_err(|e| OpError::new(format!("Parse ASN.1 hex string - {e}")))
     },
 };
-
-/// JavaScript's `\s`: whitespace and line terminators.
-fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-    )
-}
 
 /// `ToIntegerOrInfinity`, saturated into an `i64` (NaN is 0).
 fn js_int(n: f64) -> i64 {

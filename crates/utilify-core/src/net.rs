@@ -201,8 +201,10 @@ pub fn read_interfaces() -> std::io::Result<Vec<InterfaceCounters>> {
             let ifm: libc::if_msghdr2 =
                 unsafe { std::ptr::read_unaligned(buf.as_ptr().add(offset).cast()) };
             let flags = ifm.ifm_flags;
+            let msg = &buf[offset..offset + msglen];
             out.push(InterfaceCounters {
-                name: interface_name(ifm.ifm_index as u32)
+                name: link_name(msg, ifm.ifm_index)
+                    .or_else(|| interface_name(ifm.ifm_index as u32))
                     .unwrap_or_else(|| format!("if{}", ifm.ifm_index)),
                 up: flags & libc::IFF_UP != 0,
                 running: flags & libc::IFF_RUNNING != 0,
@@ -215,6 +217,25 @@ pub fn read_interfaces() -> std::io::Result<Vec<InterfaceCounters>> {
         offset += msglen;
     }
     Ok(out)
+}
+
+/// The name from the link-level address that follows an `RTM_IFINFO2`
+/// header. Free, unlike [`interface_name`]: `if_indextoname` walks every
+/// interface with `getifaddrs`, so calling it per interface made each tick
+/// cost about a millisecond.
+#[cfg(target_os = "macos")]
+fn link_name(msg: &[u8], index: u16) -> Option<String> {
+    use std::mem::{offset_of, size_of};
+    let at = size_of::<libc::if_msghdr2>();
+    let sdl = msg.get(at..at + size_of::<libc::sockaddr_dl>())?;
+    // SAFETY: `sdl` is exactly one sockaddr_dl long; read_unaligned as above.
+    let dl: libc::sockaddr_dl = unsafe { std::ptr::read_unaligned(sdl.as_ptr().cast()) };
+    if dl.sdl_family as i32 != libc::AF_LINK || dl.sdl_index != index {
+        return None;
+    }
+    let start = at + offset_of!(libc::sockaddr_dl, sdl_data);
+    let name = msg.get(start..start + dl.sdl_nlen as usize)?;
+    (!name.is_empty()).then(|| String::from_utf8_lossy(name).into_owned())
 }
 
 #[cfg(target_os = "macos")]
@@ -347,5 +368,23 @@ mod tests {
     fn reads_real_interfaces() {
         let ifaces = read_interfaces().unwrap();
         assert!(ifaces.iter().any(|i| i.loopback), "{ifaces:?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn link_names_match_if_indextoname() {
+        let mut names: Vec<String> = read_interfaces()
+            .unwrap()
+            .into_iter()
+            .map(|i| i.name)
+            .collect();
+        let mut slow: Vec<String> = (1..=256)
+            .filter_map(interface_name)
+            .filter(|n| names.contains(n))
+            .collect();
+        names.sort();
+        slow.sort();
+        assert_eq!(names, slow);
+        assert!(names.iter().all(|n| !n.starts_with("if")), "{names:?}");
     }
 }

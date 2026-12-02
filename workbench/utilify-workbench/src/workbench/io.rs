@@ -94,10 +94,7 @@ impl Workbench {
 
     fn copy_output(&mut self, cx: &mut Context<Self>) {
         let Some(out) = &self.result else { return };
-        let text = match &out.dish {
-            Dish::Html(h) => utilify_chef::dish::html_to_text(h),
-            other => other.text().into_owned(),
-        };
+        let text = out.dish.text().into_owned();
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.notify_user(Tone::Ok, "Output copied", cx);
     }
@@ -139,10 +136,7 @@ impl Workbench {
                 self.set_input_bytes("Previous output".into(), bytes, window, cx);
             }
             dish => {
-                let text = match dish {
-                    Dish::Html(h) => utilify_chef::dish::html_to_text(h),
-                    other => other.text().into_owned(),
-                };
+                let text = dish.text().into_owned();
                 self.input_file = None;
                 self.input.update(cx, |s, cx| s.set_value(text, window, cx));
                 self.input_changed(window, cx);

@@ -197,17 +197,6 @@ impl FanSettings {
         self.resolve(fans).iter().any(|c| !c.is_auto())
     }
 
-    /// The sensors the active controls follow.
-    pub fn followed_sensors(&self, fans: &[FanInfo]) -> Vec<String> {
-        self.resolve(fans)
-            .into_iter()
-            .filter_map(|c| match c {
-                Control::SensorCurve { sensor_id, .. } => Some(sensor_id),
-                _ => None,
-            })
-            .collect()
-    }
-
     /// Changes one fan's control, from the fan table. Inside a user preset
     /// that edits the preset; otherwise the current controls (Automatic's,
     /// Full blast's or the custom ones) become the custom set, with the
@@ -232,6 +221,15 @@ impl FanSettings {
         }
         self.custom = by_index;
         self.active = Active::Custom;
+    }
+
+    /// Why [`FanSettings::save_preset`] or [`FanSettings::rename_preset`]
+    /// turned `name` down, in words.
+    pub fn preset_name_problem(name: &str) -> String {
+        match name.trim() {
+            "" => "Type a name first".into(),
+            name => format!("Can't use \"{name}\": it's taken or built in"),
+        }
     }
 
     /// Saves the current controls as a preset named `name` (replacing one
@@ -473,7 +471,6 @@ mod tests {
         assert_eq!(s.resolve(&fans), vec![Control::Auto, Control::Auto]);
         s.active = Active::Custom;
         s.custom = vec![Control::Auto, curve("cpu_core_average")];
-        assert_eq!(s.followed_sensors(&fans), vec!["cpu_core_average"]);
         assert!(s.wants_manual(&fans));
     }
 

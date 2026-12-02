@@ -291,10 +291,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = match &baked.dish {
-            Dish::Html(h) => utilify_chef::dish::html_to_text(h),
-            other => other.text().into_owned(),
-        };
+        let text = baked.dish.text().into_owned();
         let chars = text.chars().count();
         let lines = if text.is_empty() {
             0

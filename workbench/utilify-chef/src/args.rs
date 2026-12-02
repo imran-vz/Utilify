@@ -262,11 +262,6 @@ impl Args {
         Args { values }
     }
 
-    /// For operations called with literal values, mostly in tests.
-    pub fn from_values(values: Vec<ArgValue>) -> Args {
-        Args { values }
-    }
-
     pub fn str(&self, i: usize) -> &str {
         match self.values.get(i) {
             Some(ArgValue::Str(s)) | Some(ArgValue::Toggle { string: s, .. }) => s,

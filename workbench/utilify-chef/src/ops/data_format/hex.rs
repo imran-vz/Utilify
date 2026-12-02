@@ -561,7 +561,10 @@ fn hex_to_pem(text: &str, label: &str) -> Result<String, OpError> {
     if !is_pem_label(label) {
         return Err(OpError::new(format!("Invalid PEM label '{label}'")));
     }
-    let digits: String = text.chars().filter(|&c| !is_js_space(c)).collect();
+    let digits: String = text
+        .chars()
+        .filter(|&c| !crate::util::js_is_space(c))
+        .collect();
     let der = decode_hex(&digits, Some(hex::Delimiter::Bare))?;
     let mut out = format!("-----BEGIN {label}-----\r\n");
     let b64 = base64_encode(&der);
@@ -571,21 +574,6 @@ fn hex_to_pem(text: &str, label: &str) -> Result<String, OpError> {
     }
     out.push_str(&format!("-----END {label}-----\r\n"));
     Ok(out)
-}
-
-/// JavaScript's `\s`.
-fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\x0b' | '\x0c' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-    )
 }
 
 pub static SWAP_ENDIANNESS: Operation = Operation {

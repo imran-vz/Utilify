@@ -29,15 +29,16 @@ pub fn run() {
     let settings_path = utilify_core::settings::default_path();
     // Held until the CLI socket is up, so `utilifyctl settings set` with
     // the app closed can't write after this load and go unseen.
-    let startup_lock = settings_path
-        .as_deref()
-        .and_then(|p| match utilify_core::settings::lock(p) {
-            Ok(l) => Some(l),
-            Err(e) => {
-                log::warn!("Couldn't lock the settings: {e}");
-                None
-            }
-        });
+    let startup_lock =
+        settings_path
+            .as_deref()
+            .and_then(|p| match utilify_core::settings::lock(p) {
+                Ok(l) => Some(l),
+                Err(e) => {
+                    log::warn!("Couldn't lock the settings: {e}");
+                    None
+                }
+            });
     let settings = settings_path
         .as_deref()
         .map(utilify_core::settings::load)
@@ -135,13 +136,13 @@ pub fn run() {
             stats::spawn_sampler(
                 stats,
                 |stats, cx| {
-                    // Sensors every tick only while something shows them.
+                    // The whole sensor list only while something shows it.
                     let cli = stats
                         .read(cx)
                         .cli_sensors_at
                         .is_some_and(|t| t.elapsed() < control::SENSORS_FOR);
-                    let show = dashboard::is_open(cx) || stats.read(cx).settings.show_temp || cli;
-                    stats.update(cx, |s, _| s.want_fan_sensors(show));
+                    let all = dashboard::is_open(cx) || cli;
+                    stats.update(cx, |s, _| s.want_fan_sensors(all));
                     tray::update(stats.read(cx));
                 },
                 cx,
@@ -165,7 +166,8 @@ fn handle_notification(response: SystemNotificationResponse, cx: &mut App) {
         }
         Some(a::ACTION_SNOOZE_1H) => {
             if let Some(kind) = kind {
-                stats::stats(cx).update(cx, |s, _| s.alerts.snooze(kind, std::time::Instant::now()));
+                stats::stats(cx)
+                    .update(cx, |s, _| s.alerts.snooze(kind, std::time::Instant::now()));
             }
         }
         Some(a::ACTION_AWAKE_END) => stop_keep_awake(cx),
@@ -187,7 +189,10 @@ fn handle_notification(response: SystemNotificationResponse, cx: &mut App) {
 
 /// The tab a notification is about: by its [`AlertKind`], or for the two
 /// the app posts itself, by tag.
-fn tab_for_notification(kind: Option<utilify_core::alerts::AlertKind>, tag: &str) -> dashboard::Tab {
+fn tab_for_notification(
+    kind: Option<utilify_core::alerts::AlertKind>,
+    tag: &str,
+) -> dashboard::Tab {
     use dashboard::Tab;
     use utilify_core::alerts::AlertKind as K;
     match kind {
@@ -221,6 +226,7 @@ fn spawn_tray_events(rx: smol::channel::Receiver<TrayEvent>, cx: &mut App) {
 pub fn handle_tray_event(event: TrayEvent, cx: &mut App) {
     match event {
         TrayEvent::Clicked => dashboard::toggle(cx),
+        TrayEvent::Hovered => tray::hovered(),
         TrayEvent::Menu(MenuAction::OpenDashboard) => dashboard::open(cx),
         TrayEvent::Menu(MenuAction::OpenWorkbench) => open_workbench(),
         TrayEvent::Menu(MenuAction::Quit) => cx.quit(),
@@ -351,6 +357,5 @@ pub fn toggle_launch_at_login(cx: &mut App) {
         }
         cx.notify();
     });
-    tray::refresh_system();
     redraw_tray(cx);
 }

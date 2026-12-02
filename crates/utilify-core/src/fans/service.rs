@@ -45,9 +45,21 @@ impl FanSnapshot {
     }
 }
 
+/// Which sensors the fan thread reads each tick. A fan following a curve
+/// gets them all regardless: the overheating guard watches every one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum SensorDemand {
+    #[default]
+    None,
+    /// Just what these sensors need (the menu-bar temperature).
+    Only(Vec<String>),
+    /// The whole list (the dashboard or `utilifyctl` shows it).
+    All,
+}
+
 enum Command {
     Settings(FanSettings),
-    WantSensors(bool),
+    WantSensors(SensorDemand),
     Shutdown(mpsc::Sender<()>),
 }
 
@@ -79,10 +91,9 @@ impl FanService {
         let _ = self.tx.send(Command::Settings(settings));
     }
 
-    /// Read the sensors every tick (the dashboard is showing them, or the
-    /// menu bar shows a temperature), not just when a curve needs them.
-    pub fn want_sensors(&self, on: bool) {
-        let _ = self.tx.send(Command::WantSensors(on));
+    /// Which sensors to read every tick, besides those a curve needs.
+    pub fn want_sensors(&self, demand: SensorDemand) {
+        let _ = self.tx.send(Command::WantSensors(demand));
     }
 
     /// Fans back to automatic and the thread stopped. Waits up to
@@ -107,13 +118,14 @@ fn run(
         .ok();
     let mut controller = FanController::new(HelperClient::new(paths), CONTROL_SUPPORTED);
     let mut reader: Option<SensorReader> = None;
-    let mut want_sensors = false;
+    let mut demand = SensorDemand::None;
     loop {
         let reading = smc.as_ref().map(super::read).unwrap_or_default();
-        let sensors = if want_sensors || settings.wants_manual(&reading.fans) {
-            reader.get_or_insert_with(SensorReader::new).read()
-        } else {
-            Vec::new()
+        let all = demand == SensorDemand::All || settings.wants_manual(&reading.fans);
+        let sensors = match &demand {
+            _ if all => reader.get_or_insert_with(SensorReader::new).read(),
+            SensorDemand::Only(ids) => reader.get_or_insert_with(SensorReader::new).read_only(ids),
+            _ => Vec::new(),
         };
         let now = Instant::now();
         let report = controller.tick(&reading, &sensors, &settings, now);
@@ -148,7 +160,7 @@ fn run(
                     });
                 }
             }
-            Ok(Command::WantSensors(on)) => want_sensors = on,
+            Ok(Command::WantSensors(d)) => demand = d,
             Ok(Command::Shutdown(ack)) => {
                 controller.release();
                 let _ = ack.send(());
@@ -179,7 +191,7 @@ mod tests {
         assert!(first.read_at.is_some());
         // Whatever this Mac's fans are, a snapshot names each one.
         assert!(first.fans.iter().all(|f| !f.name.is_empty()));
-        service.want_sensors(true);
+        service.want_sensors(SensorDemand::All);
         assert!(service.shutdown(Duration::from_secs(5)));
     }
 }

@@ -26,6 +26,8 @@ use utilify_core::settings::{INTERVALS_MS, Settings};
 pub enum TrayEvent {
     /// Left click on the status item.
     Clicked,
+    /// The pointer moved onto the status item: the menu may open next.
+    Hovered,
     Menu(MenuAction),
 }
 
@@ -222,10 +224,6 @@ pub fn tooltip(m: &Monitor, awake: Option<&str>) -> String {
     }
 }
 
-pub fn interval_label(ms: u64) -> String {
-    utilify_core::format::interval(ms)
-}
-
 /// The first line under "Keep Awake", like Amphetamine's session details.
 pub fn session_line(k: &KeepAwake, now: Instant) -> String {
     let Some(s) = k.session() else {
@@ -251,9 +249,12 @@ pub fn screen_saver_label(settings: &Settings) -> String {
     )
 }
 
-/// The running-app list and login state are system queries; refresh them
-/// this often rather than every tick.
-const SYSTEM_REFRESH: Duration = Duration::from_secs(3);
+/// The running-app list is a system query. It's refreshed when the pointer
+/// reaches the status item, before the menu can open, and this often for a
+/// menu opened from the keyboard.
+const APPS_REFRESH: Duration = Duration::from_secs(60);
+/// Passing over the item again within this long doesn't re-read the list.
+const HOVER_REFRESH: Duration = Duration::from_secs(2);
 
 struct Native {
     tray: tray_icon::TrayIcon,
@@ -281,9 +282,10 @@ struct Native {
     on_launch: CheckMenuItem,
     notify_end: CheckMenuItem,
     login: CheckMenuItem,
-    system_checked: Option<Instant>,
+    apps_read_at: Option<Instant>,
     renderer: IconRenderer,
     last_icon: Option<utilify_core::icon::Bitmap>,
+    last_svg: Option<String>,
     last_tooltip: Option<String>,
     last_awake_title: Option<String>,
 }
@@ -319,7 +321,7 @@ pub fn build(settings: &Settings, events: smol::channel::Sender<TrayEvent>) -> a
         .map(|&ms| {
             let item = check(
                 MenuAction::SetInterval(ms),
-                &interval_label(ms),
+                &format::interval(ms),
                 ms == settings.interval_ms,
             );
             (ms, item)
@@ -480,13 +482,18 @@ pub fn build(settings: &Settings, events: smol::channel::Sender<TrayEvent>) -> a
     }));
     tray_icon::TrayIconEvent::set_event_handler(Some(move |e: tray_icon::TrayIconEvent| {
         use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
-        if let TrayIconEvent::Click {
-            button: MouseButton::Left,
-            button_state: MouseButtonState::Up,
-            ..
-        } = e
-        {
-            let _ = events.try_send(TrayEvent::Clicked);
+        match e {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } => {
+                let _ = events.try_send(TrayEvent::Clicked);
+            }
+            TrayIconEvent::Enter { .. } => {
+                let _ = events.try_send(TrayEvent::Hovered);
+            }
+            _ => {}
         }
     }));
 
@@ -515,9 +522,10 @@ pub fn build(settings: &Settings, events: smol::channel::Sender<TrayEvent>) -> a
             on_launch,
             notify_end,
             login,
-            system_checked: None,
+            apps_read_at: None,
             renderer,
             last_icon: None,
+            last_svg: None,
             last_tooltip: None,
             last_awake_title: None,
         })
@@ -552,21 +560,27 @@ pub fn update(stats: &Stats) {
             awake: keep_awake.is_active(),
             readout: readout(settings, &stats.fans),
         };
-        match n.renderer.tray_icon(&content, 2.0) {
-            Ok(bmp) if n.last_icon.as_ref() != Some(&bmp) => {
-                match tray_icon::Icon::from_rgba(bmp.rgba.clone(), bmp.width, bmp.height) {
-                    Ok(icon) => {
-                        if let Err(e) = n.tray.set_icon_with_as_template(Some(icon), true) {
-                            log::warn!("Setting the tray icon failed: {e}");
-                        } else {
-                            n.last_icon = Some(bmp);
+        // Rasterizing, the PNG round trip in tray-icon and AppKit's redraw
+        // of the item only happen when the picture changed.
+        let svg = utilify_core::icon::tray_svg(&content);
+        if n.last_svg.as_ref() != Some(&svg) {
+            match n.renderer.rasterize(&svg, 2.0) {
+                Ok(bmp) if n.last_icon.as_ref() != Some(&bmp) => {
+                    match tray_icon::Icon::from_rgba(bmp.rgba.clone(), bmp.width, bmp.height) {
+                        Ok(icon) => {
+                            if let Err(e) = n.tray.set_icon_with_as_template(Some(icon), true) {
+                                log::warn!("Setting the tray icon failed: {e}");
+                            } else {
+                                n.last_icon = Some(bmp);
+                                n.last_svg = Some(svg);
+                            }
                         }
+                        Err(e) => log::warn!("Bad tray icon bitmap: {e}"),
                     }
-                    Err(e) => log::warn!("Bad tray icon bitmap: {e}"),
                 }
+                Ok(_) => n.last_svg = Some(svg),
+                Err(e) => log::warn!("Rendering the tray icon failed: {e}"),
             }
-            Ok(_) => {}
-            Err(e) => log::warn!("Rendering the tray icon failed: {e}"),
         }
 
         let status = keep_awake.status(now);
@@ -710,21 +724,21 @@ impl Native {
         self.on_launch.set_checked(settings.awake_on_launch);
         self.notify_end.set_checked(settings.awake_notify_end);
 
+        match system::login::enabled_cached() {
+            Some(on) => self.login.set_checked(on),
+            None => self.login.set_enabled(false),
+        }
         if self
-            .system_checked
-            .is_none_or(|t| now.duration_since(t) >= SYSTEM_REFRESH)
+            .apps_read_at
+            .is_none_or(|t| now.duration_since(t) >= APPS_REFRESH)
         {
-            self.system_checked = Some(now);
-            self.refresh_apps();
-            match system::login::enabled() {
-                Some(on) => self.login.set_checked(on),
-                None => self.login.set_enabled(false),
-            }
+            self.refresh_apps(now);
         }
     }
 
     /// Rebuild "While App Is Running" when the set of apps changed.
-    fn refresh_apps(&mut self) {
+    fn refresh_apps(&mut self, now: Instant) {
+        self.apps_read_at = Some(now);
         let apps = system::running_apps();
         if apps == self.apps {
             return;
@@ -744,12 +758,17 @@ impl Native {
     }
 }
 
-/// Force the next [`update`] to re-read the login state and app list, after
-/// changing them.
-pub fn refresh_system() {
+/// The pointer is on the status item: bring the app list and login state
+/// up to date before the menu opens.
+pub fn hovered() {
+    system::login::refresh();
     NATIVE.with(|n| {
-        if let Some(n) = n.borrow_mut().as_mut() {
-            n.system_checked = None;
+        let now = Instant::now();
+        if let Some(n) = n.borrow_mut().as_mut()
+            && n.apps_read_at
+                .is_none_or(|t| now.duration_since(t) >= HOVER_REFRESH)
+        {
+            n.refresh_apps(now);
         }
     });
 }
@@ -798,12 +817,6 @@ mod tests {
         assert_eq!(MenuAction::parse("awake:start:for:soon"), None);
         assert_eq!(MenuAction::parse("awake:start:nap"), None);
         assert_eq!(MenuAction::parse("fans:preset:user:x"), None);
-    }
-
-    #[test]
-    fn interval_labels() {
-        assert_eq!(interval_label(500), "0.5 s");
-        assert_eq!(interval_label(2000), "2 s");
     }
 
     #[test]

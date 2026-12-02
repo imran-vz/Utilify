@@ -211,9 +211,15 @@ pub enum FieldKind {
     /// One of [`INTERVALS_MS`].
     Interval,
     /// A whole percentage in `min..=max`.
-    Percent { min: u8, max: u8 },
+    Percent {
+        min: u8,
+        max: u8,
+    },
     /// Whole minutes in `min..=max`.
-    Minutes { min: u16, max: u16 },
+    Minutes {
+        min: u16,
+        max: u16,
+    },
     /// A temperature sensor's id.
     Sensor,
 }
@@ -228,7 +234,12 @@ pub struct Field {
     pub kind: FieldKind,
 }
 
-const fn field(key: &'static str, section: &'static str, label: &'static str, kind: FieldKind) -> Field {
+const fn field(
+    key: &'static str,
+    section: &'static str,
+    label: &'static str,
+    kind: FieldKind,
+) -> Field {
     Field {
         key,
         section,
@@ -273,7 +284,12 @@ pub const FIELDS: &[Field] = {
             },
         ),
         field("storage_notify", STORAGE, "Notify in the red", Bool),
-        field("awake_allow_display_sleep", AWAKE, "Allow display sleep", Bool),
+        field(
+            "awake_allow_display_sleep",
+            AWAKE,
+            "Allow display sleep",
+            Bool,
+        ),
         field(
             "awake_allow_closed_display_sleep",
             AWAKE,
@@ -288,9 +304,19 @@ pub const FIELDS: &[Field] = {
             Minutes { min: 5, max: 240 },
         ),
         field("awake_on_launch", AWAKE, "Start a session at launch", Bool),
-        field("awake_notify_end", AWAKE, "Notify when a session ends", Bool),
+        field(
+            "awake_notify_end",
+            AWAKE,
+            "Notify when a session ends",
+            Bool,
+        ),
         field("notify_enabled", NOTIFY, "Allow notifications", Bool),
-        field("notify_fans_battery", NOTIFY, "Fans at full speed on battery", Bool),
+        field(
+            "notify_fans_battery",
+            NOTIFY,
+            "Fans at full speed on battery",
+            Bool,
+        ),
         field(
             "notify_low_battery_awake",
             NOTIFY,
@@ -308,7 +334,12 @@ pub const FIELDS: &[Field] = {
         field("notify_thermal", NOTIFY, "Thermal pressure", Bool),
         field("notify_fan_overheat", NOTIFY, "Overheating", Bool),
         field("notify_fan_helper", NOTIFY, "Fan helper lost", Bool),
-        field("notify_foreign_fans", NOTIFY, "Another app takes the fans", Bool),
+        field(
+            "notify_foreign_fans",
+            NOTIFY,
+            "Another app takes the fans",
+            Bool,
+        ),
         field("notify_offline", NOTIFY, "Network offline", Bool),
         field("notify_speed_test", NOTIFY, "Speed test finished", Bool),
     ]
@@ -631,25 +662,42 @@ pub(crate) mod tests {
         let any = |_: &str| true;
         let mut s = Settings::default();
         assert_eq!(
-            s.set_field("awake-allow-display-sleep", "on", any).as_deref(),
+            s.set_field("awake-allow-display-sleep", "on", any)
+                .as_deref(),
             Ok("on")
         );
         assert!(s.awake_allow_display_sleep);
-        assert_eq!(s.get_field("awake_allow_display_sleep").as_deref(), Some("on"));
+        assert_eq!(
+            s.get_field("awake_allow_display_sleep").as_deref(),
+            Some("on")
+        );
         assert!(s.set_field("show_rates", "maybe", any).is_err());
 
-        assert_eq!(s.set_field("interval_ms", "500ms", any).as_deref(), Ok("500"));
+        assert_eq!(
+            s.set_field("interval_ms", "500ms", any).as_deref(),
+            Ok("500")
+        );
         assert_eq!(s.set_field("interval_ms", "2s", any).as_deref(), Ok("2000"));
         assert!(s.set_field("interval_ms", "3s", any).is_err());
 
-        assert_eq!(s.set_field("storage_danger_pct", "90%", any).as_deref(), Ok("90"));
-        assert!(s.set_field("storage_warn_pct", "90", any).is_err(), "not below red");
-        assert!(s.set_field("storage_danger_pct", "40", any).is_err(), "not above yellow");
+        assert_eq!(
+            s.set_field("storage_danger_pct", "90%", any).as_deref(),
+            Ok("90")
+        );
+        assert!(
+            s.set_field("storage_warn_pct", "90", any).is_err(),
+            "not below red"
+        );
+        assert!(
+            s.set_field("storage_danger_pct", "40", any).is_err(),
+            "not above yellow"
+        );
         assert!(s.set_field("storage_danger_pct", "99", any).is_err());
         assert!(s.set_field("low_battery_pct", "10", any).is_err());
 
         assert_eq!(
-            s.set_field("awake_screen_saver_mins", "1h30m", any).as_deref(),
+            s.set_field("awake_screen_saver_mins", "1h30m", any)
+                .as_deref(),
             Ok("90")
         );
         assert!(s.set_field("awake_screen_saver_mins", "1", any).is_err());
@@ -658,9 +706,13 @@ pub(crate) mod tests {
                 .is_err()
         );
 
-        assert!(s.set_field("menu_temp_sensor", "nope", |id| id == "gpu_max").is_err());
+        assert!(
+            s.set_field("menu_temp_sensor", "nope", |id| id == "gpu_max")
+                .is_err()
+        );
         assert_eq!(
-            s.set_field("menu_temp_sensor", "gpu_max", |id| id == "gpu_max").as_deref(),
+            s.set_field("menu_temp_sensor", "gpu_max", |id| id == "gpu_max")
+                .as_deref(),
             Ok("gpu_max")
         );
         assert!(s.set_field("colour", "red", any).is_err());

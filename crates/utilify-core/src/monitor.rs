@@ -4,6 +4,7 @@
 use crate::disk::{self, DiskUsage};
 use crate::history::{History, RatePoint};
 use crate::net::{self, InterfaceCounters, NetMeter, NetRates};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// Disk usage changes slowly; re-reading it every tick is wasted work.
@@ -18,6 +19,8 @@ pub struct Monitor {
     rates: NetRates,
     disk: Option<DiskUsage>,
     disk_read_at: Option<Instant>,
+    /// A re-read running on its own thread (see [`Monitor::tick`]).
+    disk_reading: Option<mpsc::Receiver<Option<DiskUsage>>>,
     session_down: u64,
     session_up: u64,
 }
@@ -36,18 +39,53 @@ impl Monitor {
             rates: NetRates::default(),
             disk: None,
             disk_read_at: None,
+            disk_reading: None,
             session_down: 0,
             session_up: 0,
         }
     }
 
     /// Read the OS counters and advance one tick.
+    ///
+    /// Finder's free-space figure takes about 10 ms to work out, so only the
+    /// first disk read (which the storage bar waits for) happens here; later
+    /// ones run on a thread of their own and land on the next tick.
     pub fn tick(&mut self, now: Instant) {
         let ifaces = net::read_interfaces().unwrap_or_else(|e| {
             log::warn!("Reading interface counters failed: {e}");
             Vec::new()
         });
-        self.tick_with(now, &ifaces, disk::read_root);
+        if self.disk_read_at.is_none() {
+            return self.tick_with(now, &ifaces, disk::read_root);
+        }
+        if let Some(rx) = &self.disk_reading {
+            match rx.try_recv() {
+                Ok(d) => {
+                    self.disk = d.or(self.disk);
+                    self.disk_reading = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.disk_reading = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if self.disk_stale(now) && self.disk_reading.is_none() {
+            let (tx, rx) = mpsc::channel();
+            let spawned = std::thread::Builder::new()
+                .name("disk".into())
+                .spawn(move || {
+                    let _ = tx.send(disk::read_root());
+                });
+            match spawned {
+                Ok(_) => self.disk_reading = Some(rx),
+                Err(e) => log::warn!("Starting the disk read failed: {e}"),
+            }
+        }
+        self.tick_with(now, &ifaces, || None);
+    }
+
+    fn disk_stale(&self, now: Instant) -> bool {
+        self.disk_read_at
+            .is_none_or(|t| now.saturating_duration_since(t) >= DISK_REFRESH)
     }
 
     /// Advance one tick from given readings (`read_disk` is called only when
@@ -71,10 +109,7 @@ impl Monitor {
         }
         self.rates = rates;
 
-        let stale = self
-            .disk_read_at
-            .is_none_or(|t| now.saturating_duration_since(t) >= DISK_REFRESH);
-        if stale {
+        if self.disk_stale(now) {
             if let Some(d) = read_disk() {
                 self.disk = Some(d);
             }
@@ -148,5 +183,28 @@ mod tests {
         // A failed read keeps the last good value.
         m.tick_with(t0 + DISK_REFRESH * 2, &[], || None);
         assert_eq!(m.disk().unwrap().available, 30);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rereads_the_disk_in_the_background() {
+        let mut m = Monitor::new(10);
+        let t0 = Instant::now();
+        m.tick(t0);
+        let first = m.disk().expect("first read is synchronous");
+        m.tick(t0 + DISK_REFRESH);
+        assert!(m.disk_reading.is_some(), "re-read started");
+        assert_eq!(m.disk(), Some(first), "kept until it lands");
+        let mut t = t0 + DISK_REFRESH;
+        for _ in 0..200 {
+            if m.disk_reading.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            t += Duration::from_millis(10);
+            m.tick(t);
+        }
+        assert!(m.disk_reading.is_none(), "re-read landed");
+        assert!(m.disk().is_some());
     }
 }

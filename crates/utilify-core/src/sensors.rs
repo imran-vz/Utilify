@@ -166,17 +166,69 @@ impl SensorReader {
         build(&self.read_raw())
     }
 
+    /// Just what `ids` need, which can be a few readings instead of 190
+    /// (a full read is 50 to 80 ms of IPC). The result holds those sensors
+    /// and possibly some others. Ids that nothing here feeds get the CPU
+    /// core average instead, which is what the menu bar falls back to.
+    pub fn read_only(&mut self, ids: &[String]) -> Vec<Sensor> {
+        build(&self.read_raw_for(ids))
+    }
+
     /// Unnamed readings, as the hardware reports them.
     pub fn read_raw(&mut self) -> Vec<Raw> {
-        #[allow(unused_mut)]
+        self.read_raw_where(|_| true, |_| true)
+    }
+
+    #[allow(unused_variables)]
+    fn read_raw_for(&mut self, ids: &[String]) -> Vec<Raw> {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            let hid_cores = self.hid.as_ref().is_some_and(|h| {
+                h.products()
+                    .any(|p| classify(p).is_some_and(|k| is_core(&k)))
+            });
+            let feeds = |found: Vec<String>, ids: &[String]| found.iter().any(|f| ids.contains(f));
+            let any = self
+                .hid
+                .as_ref()
+                .is_some_and(|h| h.products().any(|p| feeds(hid_feeds(p), ids)))
+                || self
+                    .smc
+                    .as_ref()
+                    .is_some_and(|s| s.keys().any(|k| feeds(smc_feeds(&k, hid_cores), ids)));
+            let fallback = [CPU_AVERAGE_ID.to_string()];
+            let ids = if any { ids } else { &fallback[..] };
+            self.read_raw_where(
+                |p| feeds(hid_feeds(p), ids),
+                |k| feeds(smc_feeds(k, hid_cores), ids),
+            )
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        Vec::new()
+    }
+
+    #[allow(unused_variables, unused_mut)]
+    fn read_raw_where(
+        &mut self,
+        hid_wanted: impl Fn(&str) -> bool,
+        smc_wanted: impl Fn(&[u8; 4]) -> bool,
+    ) -> Vec<Raw> {
         let mut raw = Vec::new();
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         {
             if let Some(hid) = &self.hid {
-                raw.extend(hid.read().into_iter().map(|(p, c)| Raw::Hid(p, c)));
+                raw.extend(
+                    hid.read_where(hid_wanted)
+                        .into_iter()
+                        .map(|(p, c)| Raw::Hid(p, c)),
+                );
             }
             if let Some(smc) = &mut self.smc {
-                raw.extend(smc.read().into_iter().map(|(k, c)| Raw::Smc(k, c)));
+                raw.extend(
+                    smc.read_where(smc_wanted)
+                        .into_iter()
+                        .map(|(k, c)| Raw::Smc(k, c)),
+                );
             }
         }
         raw
@@ -300,6 +352,64 @@ fn pmu_suffix(pmu: u32, multi: bool) -> String {
     }
 }
 
+/// The id of the sensor a HID product becomes. It keeps the raw index, so
+/// it stays the same when other sensors come and go.
+fn hid_id(kind: &HidKind) -> String {
+    match kind {
+        HidKind::PCore(n) => format!("cpu_p_{n}"),
+        HidKind::ECore(n) => format!("cpu_e_{n}"),
+        HidKind::Gpu(n) => format!("gpu_{n}"),
+        HidKind::Soc(n) => format!("soc_{n}"),
+        HidKind::PmgrDie(n) => format!("pmgr_die_{n}"),
+        HidKind::Ane => "ane".into(),
+        HidKind::Isp => "isp".into(),
+        HidKind::PmuDie(p, n) => format!("pmu{p}_tdie{n}"),
+        HidKind::PmuDev(p, n) => format!("pmu{p}_tdev{n}"),
+        HidKind::Battery => "battery_gas_gauge".into(),
+        HidKind::Nand(0) => "ssd".into(),
+        HidKind::Nand(n) => format!("ssd_ch{n}"),
+        HidKind::Wifi => "wifi".into(),
+        HidKind::Ambient => "ambient_light".into(),
+        HidKind::Other(p) => format!("hid:{p}"),
+    }
+}
+
+fn is_core(kind: &HidKind) -> bool {
+    matches!(kind, HidKind::PCore(_) | HidKind::ECore(_))
+}
+
+/// The sensors a HID reading counts towards in [`build`].
+fn hid_feeds(product: &str) -> Vec<String> {
+    let Some(kind) = classify(product) else {
+        return Vec::new();
+    };
+    let mut ids = vec![hid_id(&kind)];
+    if is_core(&kind) {
+        ids.push(CPU_AVERAGE_ID.into());
+    }
+    ids
+}
+
+/// The sensors an SMC key counts towards in [`build`]. `hid_cores`: the
+/// HID per-core sensors exist, so the core average comes from them.
+fn smc_feeds(key: &[u8; 4], hid_cores: bool) -> Vec<String> {
+    let mut ids: Vec<String> = SMC_NAMED
+        .iter()
+        .filter(|(k, ..)| *k == key)
+        .map(|(_, id, ..)| (*id).to_string())
+        .collect();
+    for (prefix, stem, ..) in SMC_FAMILIES {
+        if key.starts_with(*prefix) {
+            ids.push(format!("{stem}_avg"));
+            ids.push(format!("{stem}_max"));
+        }
+    }
+    if !hid_cores && (key.starts_with(b"Tp") || key.starts_with(b"Te")) && !smc_is_aggregate(key) {
+        ids.push(CPU_AVERAGE_ID.into());
+    }
+    ids
+}
+
 fn hid_sensors(hid: &BTreeMap<HidKind, f32>) -> Vec<Sensor> {
     let multi_pmu = hid
         .keys()
@@ -318,65 +428,31 @@ fn hid_sensors(hid: &BTreeMap<HidKind, f32>) -> Vec<Sensor> {
             .and_modify(|r| *r += 1)
             .or_insert(1);
         let k = *rank;
-        let (id, name, group) = match kind {
-            HidKind::PCore(n) => (
-                format!("cpu_p_{n}"),
-                format!("CPU Performance Core {k}"),
-                SensorGroup::Cpu,
-            ),
-            HidKind::ECore(n) => (
-                format!("cpu_e_{n}"),
-                format!("CPU Efficiency Core {k}"),
-                SensorGroup::Cpu,
-            ),
-            HidKind::Gpu(n) => (
-                format!("gpu_{n}"),
-                format!("GPU Cluster {k}"),
-                SensorGroup::Gpu,
-            ),
-            HidKind::Soc(n) => (format!("soc_{n}"), format!("SoC {k}"), SensorGroup::Soc),
-            HidKind::PmgrDie(n) => (
-                format!("pmgr_die_{n}"),
-                format!("Power Manager Die {k}"),
-                SensorGroup::Soc,
-            ),
-            HidKind::Ane => ("ane".into(), "Neural Engine".into(), SensorGroup::Soc),
-            HidKind::Isp => (
-                "isp".into(),
-                "Image Signal Processor".into(),
-                SensorGroup::Soc,
-            ),
+        let (name, group) = match kind {
+            HidKind::PCore(_) => (format!("CPU Performance Core {k}"), SensorGroup::Cpu),
+            HidKind::ECore(_) => (format!("CPU Efficiency Core {k}"), SensorGroup::Cpu),
+            HidKind::Gpu(_) => (format!("GPU Cluster {k}"), SensorGroup::Gpu),
+            HidKind::Soc(_) => (format!("SoC {k}"), SensorGroup::Soc),
+            HidKind::PmgrDie(_) => (format!("Power Manager Die {k}"), SensorGroup::Soc),
+            HidKind::Ane => ("Neural Engine".into(), SensorGroup::Soc),
+            HidKind::Isp => ("Image Signal Processor".into(), SensorGroup::Soc),
             HidKind::PmuDie(p, n) => (
-                format!("pmu{p}_tdie{n}"),
                 format!("SoC Die {n}{}", pmu_suffix(*p, multi_pmu)),
                 SensorGroup::Soc,
             ),
             HidKind::PmuDev(p, n) => (
-                format!("pmu{p}_tdev{n}"),
                 format!("SoC Thermistor {n}{}", pmu_suffix(*p, multi_pmu)),
                 SensorGroup::Soc,
             ),
-            HidKind::Battery => (
-                "battery_gas_gauge".into(),
-                "Battery Gas Gauge".into(),
-                SensorGroup::Battery,
-            ),
-            HidKind::Nand(0) => ("ssd".into(), "SSD (NAND)".into(), SensorGroup::Storage),
-            HidKind::Nand(n) => (
-                format!("ssd_ch{n}"),
-                format!("SSD (NAND channel {n})"),
-                SensorGroup::Storage,
-            ),
-            HidKind::Wifi => ("wifi".into(), "Wi-Fi".into(), SensorGroup::Wireless),
-            HidKind::Ambient => (
-                "ambient_light".into(),
-                "Ambient Light Sensor".into(),
-                SensorGroup::Ambient,
-            ),
-            HidKind::Other(p) => (format!("hid:{p}"), p.clone(), SensorGroup::Other),
+            HidKind::Battery => ("Battery Gas Gauge".into(), SensorGroup::Battery),
+            HidKind::Nand(0) => ("SSD (NAND)".into(), SensorGroup::Storage),
+            HidKind::Nand(n) => (format!("SSD (NAND channel {n})"), SensorGroup::Storage),
+            HidKind::Wifi => ("Wi-Fi".into(), SensorGroup::Wireless),
+            HidKind::Ambient => ("Ambient Light Sensor".into(), SensorGroup::Ambient),
+            HidKind::Other(p) => (p.clone(), SensorGroup::Other),
         };
         out.push(Sensor {
-            id,
+            id: hid_id(kind),
             name,
             group,
             celsius,
@@ -492,11 +568,7 @@ pub fn build(raw: &[Raw]) -> Vec<Sensor> {
         }
     }
 
-    let hid_cores = mean(
-        hid.iter()
-            .filter(|(k, _)| matches!(k, HidKind::PCore(_) | HidKind::ECore(_)))
-            .map(|(_, c)| *c),
-    );
+    let hid_cores = mean(hid.iter().filter(|(k, _)| is_core(k)).map(|(_, c)| *c));
     let smc_cores = mean(
         smc.iter()
             .filter(|(k, _)| (k.starts_with(b"Tp") || k.starts_with(b"Te")) && !smc_is_aggregate(k))
@@ -690,10 +762,17 @@ mod hid {
             celsius.is_finite().then_some(celsius as f32)
         }
 
-        /// (product, °C) per polled service that currently has a reading.
-        pub fn read(&self) -> Vec<(String, f32)> {
+        /// The products of the polled services.
+        pub fn products(&self) -> impl Iterator<Item = &str> {
+            self.live.iter().map(|(_, p)| p.as_str())
+        }
+
+        /// (product, °C) per polled service that `wanted` picks and that
+        /// currently has a reading.
+        pub fn read_where(&self, wanted: impl Fn(&str) -> bool) -> Vec<(String, f32)> {
             self.live
                 .iter()
+                .filter(|(_, p)| wanted(p))
                 .filter_map(|(i, p)| Some((p.clone(), self.read_one(*i)?)))
                 .collect()
         }
@@ -759,9 +838,14 @@ mod smc {
             Some(Self { smc, keys })
         }
 
-        pub fn read(&mut self) -> Vec<([u8; 4], f32)> {
+        pub fn keys(&self) -> impl Iterator<Item = [u8; 4]> {
+            self.keys.iter().map(|(k, _)| k.bytes())
+        }
+
+        pub fn read_where(&mut self, wanted: impl Fn(&[u8; 4]) -> bool) -> Vec<([u8; 4], f32)> {
             self.keys
                 .iter()
+                .filter(|(k, _)| wanted(&k.bytes()))
                 .filter_map(|&(k, info)| {
                     // Non-finite values don't decode.
                     let c = self.smc.read_known(k, info).ok()?.as_f64()?;
@@ -969,6 +1053,68 @@ mod tests {
         assert_eq!(cpu_average(&s), Some(45.2));
     }
 
+    fn m1_hid() -> Vec<Raw> {
+        [
+            ("pACC MTR Temp Sensor9", 50.0),
+            ("pACC MTR Temp Sensor2", 48.0),
+            ("eACC MTR Temp Sensor0", 40.0),
+            ("GPU MTR Temp Sensor1", 39.0),
+            ("NAND CH0 temp", 33.0),
+        ]
+        .into_iter()
+        .map(|(p, c)| Raw::Hid(p.into(), c))
+        .collect()
+    }
+
+    /// What [`SensorReader::read_only`] polls: the readings that feed `id`.
+    fn feeding(raw: &[Raw], id: &str) -> Vec<Raw> {
+        let hid_cores = raw
+            .iter()
+            .any(|r| matches!(r, Raw::Hid(p, _) if classify(p).is_some_and(|k| is_core(&k))));
+        raw.iter()
+            .filter(|r| match r {
+                Raw::Hid(p, _) => hid_feeds(p).iter().any(|f| f == id),
+                Raw::Smc(k, _) => smc_feeds(k, hid_cores).iter().any(|f| f == id),
+            })
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn reading_only_what_a_sensor_needs_gives_the_same_value() {
+        let mut m4 = m4_pro_hid();
+        m4.extend(m4_pro_smc());
+        let mut m1 = m1_hid();
+        m1.extend(m4_pro_smc());
+        for raw in [m4, m1, m1_hid(), m4_pro_smc()] {
+            let full = build(&raw);
+            assert!(!full.is_empty());
+            for s in &full {
+                let part = feeding(&raw, &s.id);
+                assert!(
+                    part.len() < raw.len() || full.len() == 1,
+                    "{} reads everything",
+                    s.id
+                );
+                let got = find(&build(&part), &s.id).map(|x| x.celsius);
+                assert_eq!(got, Some(s.celsius), "{}", s.id);
+            }
+        }
+        // The menu-bar default on an M4 Pro reads the four SMC core keys,
+        // not 30 readings.
+        let mut m4 = m4_pro_hid();
+        m4.extend(m4_pro_smc());
+        assert_eq!(feeding(&m4, CPU_AVERAGE_ID).len(), 4);
+        // With per-core HID sensors (M1/M2) the SMC isn't needed for it.
+        let mut m1 = m1_hid();
+        m1.extend(m4_pro_smc());
+        assert!(
+            feeding(&m1, CPU_AVERAGE_ID)
+                .iter()
+                .all(|r| matches!(r, Raw::Hid(..)))
+        );
+    }
+
     #[test]
     fn nothing_in_nothing_out() {
         assert!(build(&[]).is_empty());
@@ -1021,12 +1167,12 @@ mod tests {
         {
             let t = std::time::Instant::now();
             for _ in 0..n {
-                std::hint::black_box(reader.hid.as_ref().map(|h| h.read()));
+                std::hint::black_box(reader.hid.as_ref().map(|h| h.read_where(|_| true)));
             }
             println!("  hid: {:?} per call", t.elapsed() / n);
             let t = std::time::Instant::now();
             for _ in 0..n {
-                std::hint::black_box(reader.smc.as_mut().map(|s| s.read()));
+                std::hint::black_box(reader.smc.as_mut().map(|s| s.read_where(|_| true)));
             }
             let keys = reader.smc.as_ref().map_or(0, |s| s.keys.len());
             println!("  smc: {:?} per call ({keys} keys)", t.elapsed() / n);

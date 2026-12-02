@@ -272,11 +272,7 @@ impl Render for Tip {
             .text_size(px(text::CAPTION))
             .text_color(fg())
             .child(self.label.clone())
-            .children(
-                self.keys
-                    .clone()
-                    .map(|k| mono(text::MICRO, fg3()).child(k)),
-            )
+            .children(self.keys.clone().map(|k| mono(text::MICRO, fg3()).child(k)))
     }
 }
 
@@ -357,20 +353,17 @@ pub fn logo(size: f32) -> Img {
 
 /// The logo with the small status dot at its lower right, for the header.
 pub fn header_logo(dot: Hsla) -> Div {
-    div()
-        .relative()
-        .child(logo(21.))
-        .child(
-            div()
-                .absolute()
-                .right(px(-4.))
-                .bottom(px(-3.))
-                .size(px(8.))
-                .rounded_full()
-                .bg(dot)
-                .border_1()
-                .border_color(raised()),
-        )
+    div().relative().child(logo(21.)).child(
+        div()
+            .absolute()
+            .right(px(-4.))
+            .bottom(px(-3.))
+            .size(px(8.))
+            .rounded_full()
+            .bg(dot)
+            .border_1()
+            .border_color(raised()),
+    )
 }
 
 /// The outer card: header and tab bar on the card surface, then the inset
@@ -469,34 +462,32 @@ pub fn tab_bar(items: Vec<TabItem>, on: usize) -> Div {
     for (i, item) in items.into_iter().enumerate() {
         let selected = i == on;
         let tint = if selected { fg() } else { fg3() };
-        row = row.child(
-            v_flex()
-                .id(item.id)
-                .flex_1()
-                .min_w_0()
-                .h(px(54.))
-                .items_center()
-                .justify_center()
-                .gap(px(4.))
-                .rounded(radius(R_SM))
-                .border_1()
-                .cursor_pointer()
-                .when(selected, |s| {
-                    s.bg(raised())
-                        .border_color(raised_border())
-                        .shadow(drop_shadow(1., 2.))
-                })
-                .when(!selected, |s| {
-                    s.border_color(transparent_black())
-                        .hover(|s| s.bg(control_hover()))
-                })
-                .tooltip(tip(item.label, Some(item.keys.as_ref())))
-                .on_click(item.on_click)
-                .child(
-                    div()
-                        .relative()
-                        .child(icon(item.icon, 17., tint))
-                        .children(item.badge.map(|c| {
+        row =
+            row.child(
+                v_flex()
+                    .id(item.id)
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(54.))
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.))
+                    .rounded(radius(R_SM))
+                    .border_1()
+                    .cursor_pointer()
+                    .when(selected, |s| {
+                        s.bg(raised())
+                            .border_color(raised_border())
+                            .shadow(drop_shadow(1., 2.))
+                    })
+                    .when(!selected, |s| {
+                        s.border_color(transparent_black())
+                            .hover(|s| s.bg(control_hover()))
+                    })
+                    .tooltip(tip(item.label, Some(item.keys.as_ref())))
+                    .on_click(item.on_click)
+                    .child(div().relative().child(icon(item.icon, 17., tint)).children(
+                        item.badge.map(|c| {
                             div()
                                 .absolute()
                                 .top(px(-2.))
@@ -504,15 +495,15 @@ pub fn tab_bar(items: Vec<TabItem>, on: usize) -> Div {
                                 .size(px(7.))
                                 .rounded_full()
                                 .bg(c)
-                        })),
-                )
-                .child(
-                    ui_text(text::MICRO, if selected { fg() } else { fg2() })
-                        .when(selected, |t| t.font_weight(FontWeight::MEDIUM))
-                        .whitespace_nowrap()
-                        .child(item.label),
-                ),
-        );
+                        }),
+                    ))
+                    .child(
+                        ui_text(text::MICRO, if selected { fg() } else { fg2() })
+                            .when(selected, |t| t.font_weight(FontWeight::MEDIUM))
+                            .whitespace_nowrap()
+                            .child(item.label),
+                    ),
+            );
     }
     row
 }
@@ -640,7 +631,13 @@ pub fn rate_bars(bars: Vec<Option<RatePoint>>, scale: f64) -> impl IntoElement {
                 let last = i + 1 == bars.len();
                 let dh = ((p.down / scale) as f32 * DOWN_H).clamp(3., DOWN_H);
                 let uh = ((p.up / scale) as f32 * DOWN_H * 0.9).clamp(2., UP_H);
-                rect(x, DOWN_H - dh, dh, if last { newest_down } else { down }, window);
+                rect(
+                    x,
+                    DOWN_H - dh,
+                    dh,
+                    if last { newest_down } else { down },
+                    window,
+                );
                 rect(x, UP_TOP, uh, if last { newest_up } else { up }, window);
             }
         },
@@ -1033,7 +1030,9 @@ pub fn banner(
 
 /// A line of text in a [`banner`].
 pub fn note(s: impl Into<SharedString>) -> AnyElement {
-    ui_text(text::SMALL, fg2()).child(s.into()).into_any_element()
+    ui_text(text::SMALL, fg2())
+        .child(s.into())
+        .into_any_element()
 }
 
 /// A small button for a [`banner`]'s actions row.

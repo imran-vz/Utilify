@@ -447,8 +447,7 @@ mod tests {
                 );
             }
         };
-        let thread = std::thread::Builder::new().stack_size(512 << 10).spawn(run);
-        assert!(thread.unwrap().join().is_ok());
+        crate::util::small_stack(run);
     }
 
     #[test]

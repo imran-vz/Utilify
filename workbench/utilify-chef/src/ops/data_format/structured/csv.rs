@@ -404,7 +404,6 @@ mod tests {
             let out = run(&JSON_TO_CSV, &format!("{{\"a\":[{deep}]}}"), &[",", "\\n"]);
             assert!(out.starts_with("a.0.0."));
         };
-        let thread = std::thread::Builder::new().stack_size(512 << 10).spawn(run);
-        assert!(thread.unwrap().join().is_ok());
+        crate::util::small_stack(run);
     }
 }

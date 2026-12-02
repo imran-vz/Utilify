@@ -1157,32 +1157,20 @@ mod tests {
         ));
     }
 
-    /// Run on a thread as small as the app's.
-    fn small_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
-        std::thread::scope(|s| {
-            std::thread::Builder::new()
-                .stack_size(512 << 10)
-                .spawn_scoped(s, f)
-                .unwrap()
-                .join()
-                .unwrap()
-        })
-    }
-
     #[test]
     fn deep_input_on_small_stacks() {
         let n = 5000;
         let json = format!("{}1{}", "[".repeat(n), "]".repeat(n));
-        let bytes = small_stack(|| enc(&json));
+        let bytes = crate::util::small_stack(|| enc(&json));
         assert_eq!(bytes, format!("{}01", "81".repeat(n)));
-        assert!(small_stack(|| dec(&bytes)).starts_with("[\n    [\n"));
+        assert!(crate::util::small_stack(|| dec(&bytes)).starts_with("[\n    [\n"));
         let tagged = format!("{}01", "c6".repeat(n));
-        assert!(small_stack(|| dec(&tagged)).starts_with("{\n    \"tag\": 6,"));
+        assert!(crate::util::small_stack(|| dec(&tagged)).starts_with("{\n    \"tag\": 6,"));
         // Maps keyed by maps (two JSON arrays each), and sets of sets (a
         // tag and an array each, so half as many).
         let keyed = format!("{}{}", "a1".repeat(n), "01".repeat(n + 1));
-        assert!(small_stack(|| dec(&keyed)).starts_with("[\n    [\n        [\n"));
+        assert!(crate::util::small_stack(|| dec(&keyed)).starts_with("[\n    [\n        [\n"));
         let sets = format!("{}01", "d9010281".repeat(n / 2));
-        assert!(small_stack(|| dec(&sets)).starts_with("[\n    [\n"));
+        assert!(crate::util::small_stack(|| dec(&sets)).starts_with("[\n    [\n"));
     }
 }
