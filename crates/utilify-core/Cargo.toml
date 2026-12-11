@@ -1,6 +1,6 @@
 [package]
 name = "utilify-core"
-description = "Utilify backend: network counters, disk usage, history, sensors, fan control and the tray icon renderer"
+description = "Utilify backend: network counters, disk usage, history, sensors, fan control and the menu-bar strip renderer"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,10 +15,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dirs = "6"
 libc = "0.2"
-resvg = "0.45"
 tempfile = "3"
 jiff = "0.2"
 utilify-smc = { path = "../utilify-smc" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3", features = ["NSURL", "NSDictionary", "NSArray", "NSString", "NSValue", "NSError", "NSProcessInfo"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication"] }
+
+[dev-dependencies]
+# For examples/render_app_icon.rs only.
+resvg = "0.45"
+png = "0.17"

@@ -5,44 +5,61 @@ storage, keeps the Mac awake, controls the fans and reads temperatures, and
 has a data workbench that ports [CyberChef](https://github.com/gchq/CyberChef)'s
 operations to native Rust.
 
-## The menu-bar icon
+## The menu-bar strip
 
-The icon redraws every tick (0.5, 1, 2 or 5 s). It shows the current
-download ▼ and upload ▲ rates (`9.2MB/s`, fixed width so the item doesn't
-jitter), a bar graph of the last 24 download samples, and a storage bar under
-it. In the storage bar, the translucent track is the disk's capacity and the
-solid fill is used space.
+The strip redraws every tick (0.5, 1, 2 or 5 s). It is drawn in one ink, as
+one-bit dither patterns on the point grid, with its own 5×7 pixel digits, so
+it is the same sharp picture on a Retina display and a plain one. From left
+to right:
 
-It can also show a temperature from any sensor (CPU Core Average by default)
-and the fastest fan's speed, as `80°C` over `5775rpm`, next to the rates or
-instead of them. Turn these on in Settings or from the menu's "Show
-Temperature/Fan Speed in Menu Bar".
+- a temperature from any sensor (CPU Core Average by default) over the
+  fastest fan's speed, each with a level bar under it. Solid is the value,
+  dots are the rest of the range.
+- the download ▼ and upload ▲ rates (`7.6M`, `21K`, fixed width so the item
+  doesn't jitter).
+- a graph of the last 40 download samples over the storage bar, whose solid
+  part is used space.
 
-The icon is an SVG rendered with resvg and shown as a template image, so it
-follows the light or dark menu bar.
+A capsule at the left end shows while a keep-awake session runs. Each part
+can be turned off in System or from the menu's "Show Speeds / Temperature /
+Fan Speed in Menu Bar", and takes no room when it is off.
 
-Left click opens the dashboard. Right click opens the menu: Open Dashboard,
-Open Workbench, Keep Awake, Fans, the refresh interval, the "Show Speeds /
-Temperature / Fan Speed in Menu Bar" toggles, and Quit. Hovering the item
-shows the current rates, free space and any keep-awake session.
+The strip follows the light or dark menu bar, and dims with the other items
+on a display that isn't the active one.
 
-## The dashboard
+Left click opens the deck. Right click opens the menu: Open Utilify, Open
+Workbench, Keep Awake, Fans, the refresh interval, the "Show ... in Menu
+Bar" toggles, and Quit. Hovering the item shows free space and any
+keep-awake session (and the rates, when the strip doesn't show them).
 
-The dashboard has six tabs:
+## The deck
 
-- Overview: the 2-minute rate graph, current rates, storage and keep awake.
-- Network: link capacity and use, session totals, and an on-demand speed test
-  that measures latency idle and under load.
-- Storage: used space over the last 30 days.
-- Awake: keep-awake sessions.
-- Fans: fan control and temperature sensors.
-- Settings: what the menu bar shows, storage colours, notifications, the
-  health checks, Reset and Quit.
+The deck is the window that drops from the strip. It has no tabs. At rest it
+is a grid of four live instruments over a line of system state:
 
-It follows the system's light or dark appearance. ⌘1 to ⌘6 pick a tab,
-⌃Tab and ⌃⇧Tab step through them, ⌘, opens Settings, ⌘B opens the workbench,
-Esc or ⌘W closes the dashboard and ⌘Q quits. Icon-only buttons have tooltips
-that show their shortcut.
+- Network: a dithered graph with download above the baseline and upload
+  below it, the current rates and the link.
+- Thermal: the temperature, a gauge per fan and the hottest sensor.
+- Storage: the volume as a block matrix. Used space is solid, free space is
+  dots, and the warning and critical zones are marked.
+- Awake: one switch, and the usual lengths.
+
+Press an instrument and it grows in place to fill the deck with everything
+it can do. The other three shrink into a rail on the left that stays live;
+press one to hop to it.
+
+- Network zoomed: totals since launch and an on-demand speed test that
+  measures latency idle and under load.
+- Thermal zoomed: fan control, presets and every temperature sensor.
+- Storage zoomed: used space over the last 30 days, and the thresholds.
+- Awake zoomed: every way to start a session, and its options.
+- System (the button at the bottom right): what the menu bar shows,
+  notifications, the health checks, launch at login, Reset and Quit.
+
+It follows the system's light or dark appearance. 1 to 4 zoom an instrument,
+5 or ⌘, opens System and 0 goes back to the grid. ⌘] and ⌘[ (or ⌃Tab and
+⌃⇧Tab) step through them. Esc steps back out, and from the grid closes the
+deck. ⌘W closes it, ⌘B opens the workbench and ⌘Q quits.
 
 ### Storage colours
 
@@ -55,20 +72,20 @@ the red line, and starting up already in the red doesn't notify.
 
 Keep awake has the options from
 [Amphetamine](https://apps.apple.com/app/amphetamine/id937984704)'s menu. You'll
-find them in the menu's Keep Awake submenu and on the Awake tab.
+find them in the menu's Keep Awake submenu and in the deck's Awake instrument.
 
 You can start a session:
 
 - indefinitely (⌘I)
 - for 5 to 45 minutes or 1 to 12 hours, or a custom length or "until 18:30"
-  from the Awake tab
+  from the deck
 - while an app runs (pick one of the running apps; the session ends when it
   quits)
 - while a file downloads: any `.download`, `.crdownload` or `.part` file in
   Downloads (⌘F). It ends a minute after the last one goes.
 - while the network is busy. It ends after 2 minutes under 50 KB/s.
 
-End Current Session is ⌘X. The Awake tab shows the time remaining and whether
+End Current Session is ⌘X. The deck shows the time remaining and whether
 the session started by hand or at launch.
 
 Session options let the display sleep, let the Mac sleep when the lid
@@ -88,7 +105,7 @@ with `pmset -g assertions`.
 ### Fans
 
 Fan control works like [Macs Fan Control](https://crystalidea.com/macs-fan-control),
-on the Fans tab and in the menu's Fans submenu.
+in the deck's Thermal instrument and in the menu's Fans submenu.
 
 Each fan is listed ("Left side" and "Right side" on two-fan Macs, otherwise
 "Fan N") with its current, minimum and maximum speed and how it's driven:
@@ -113,14 +130,14 @@ set. The menu lists the fans with their control, the presets with a check on
 the active one, and Show Fans…. Presets are kept in
 `<Application Support>/dev.utilify.app/fans.json`.
 
-The tab also lists every temperature sensor by group (CPU, GPU, SoC, battery,
+The instrument also lists every temperature sensor by group (CPU, GPU, SoC, battery,
 storage and so on), refreshed every 2 s. It flags the readings as stale if
 they stop arriving.
 
 Setting speeds needs the fan helper (see Install). Without it, or for a
-non-admin user, the tab shows a banner saying what to do, with the commands
+non-admin user, it shows a banner saying what to do, with the commands
 ready to copy, and the controls stay disabled. Speeds and temperatures still
-show. The tab also warns when another tool, such as Macs Fan Control, holds
+show. It also warns when another tool, such as Macs Fan Control, holds
 the fans, when fans run high on battery, and when the helper reports an
 error. Quitting Utilify or choosing Automatic puts every fan back on
 automatic. If Utilify crashes, the helper does it when the connection drops.
@@ -129,7 +146,7 @@ On Intel Macs the fans are read-only.
 ### Notifications
 
 Every notification has its own switch in Settings › Notifications, under a
-master switch. Clicking one opens the tab it's about. Utilify can tell you
+master switch. Clicking one opens the deck on what it's about. Utilify can tell you
 when:
 
 - the fans are held at full speed on battery. It waits 10 minutes, then
@@ -145,7 +162,7 @@ when:
 - the fan helper stops answering while you have the fans set.
 - another app takes the fans.
 - the network has been offline for a minute. Off by default.
-- a speed test finishes while the dashboard is closed.
+- a speed test finishes while the deck is closed.
 - storage crosses into red.
 - a keep-awake session ends.
 
@@ -164,8 +181,8 @@ Shortly after launch and every 15 minutes, Utilify checks that:
 - `networkQuality` is there
 - the fan helper answers and fan readings keep coming
 
-The results are in Settings › Health, which also has a Check now button. A
-failing check puts a banner on Overview and a dot on the Settings tab.
+The results are in System › Health, which also has a Check now button. A
+failing check shows in the deck's system line and as a banner in System.
 
 When a save fails, a banner says why and Utilify retries every 30 s. When a
 saved file doesn't parse, Utilify moves it aside as
@@ -173,28 +190,40 @@ saved file doesn't parse, Utilify moves it aside as
 
 ## The workbench
 
-Open it with ⌘B in the menu, the chef's hat in the dashboard header, or
-`utilifyctl workbench open`. It's a
-full window in CyberChef's layout: operations on the left (search,
-favourites, CyberChef's categories), the recipe in the middle, and input over
-output on the right.
+Open it with ⌘B in the menu, the Workbench button in the deck's System
+panel, or `utilifyctl workbench open`. It's a full window that holds tools.
+A rail on the left lists them, and adding one is one entry in a registry
+(`tools/mod.rs`). There are two so far.
 
-Click or drag operations into the recipe. Each step can be disabled, given a
-breakpoint (Step runs on from it), removed, or dragged into place. When a step
-fails, the output shows which one, with buttons to show it or disable it.
+Pipeline is CyberChef's core: operations chained into a recipe. It reads top
+to bottom as one flow, with the input card first, then a card per step, then
+the output. Each step card has its arguments, the size and entropy of what it
+produced, how long it took and a one-line preview, so you can see where data
+changes shape. Select any stage and the inspector on the right shows it in
+full as text or hex, with Copy and Save.
 
-Auto bake reruns the recipe on a background thread after every change, and
-⌘↩ bakes by hand. Input is typed text or a file: use Open file (⌘O) or drop
-one on the input. Output can be copied, saved, or used as the next input.
-⌘F jumps to the operation search.
+There is no operations pane. ⌘K (or ⌘F) opens a palette that searches
+operations by name, category and description, favourites first; Enter adds
+the pick after the selected step, and the + between two cards adds it there.
+⌘D marks a favourite. Each step can be disabled, given a breakpoint (Step
+runs on from it), moved or removed. When a step fails, the error shows on
+that step and the ones after it are dimmed.
+
+Auto bake reruns the recipe on a background thread after every change,
+starting from the first step that changed. ⌘↩ bakes by hand. Input is typed
+text or a file: use Open file (⌘O) or drop one on the window. Output can be
+copied, saved, or used as the next input.
+
+Inspect looks at one piece of data, typed or from a file: a histogram of its
+byte values, the most common bytes, and the same text and hex views.
 
 Paste takes a recipe as CyberChef JSON, its `Op_Name(args)` chef format, or a
 CyberChef URL (with its input). Copy gives chef format. The recipe, the input
 (up to 256 KB), auto bake and favourites are kept in
 `<Application Support>/dev.utilify.app/workbench.json`.
 
-So far CyberChef's "Data format" category is ported, and the list shows the
-rest as "soon". The codecs come from maintained libraries and the
+So far CyberChef's "Data format" category is ported, and the palette lists
+the rest as unavailable. The codecs come from maintained libraries and the
 utilify-codecs crates (see `workbench/utilify-chef/DEPENDENCIES.md`).
 
 The workbench is a separate program, `utilify-workbench`, inside the app
@@ -204,20 +233,20 @@ it shows in the Dock. Opening it again brings the open window forward.
 
 It's also optional. It needs utilify-codecs to build, so a copy of Utilify
 built without that checkout leaves it out. In that copy the menu item is off,
-the dashboard's chef's hat is dimmed, and `utilifyctl workbench open` exits
+the deck's Workbench button is dimmed, and `utilifyctl workbench open` exits
 with status 1.
 
 ## The command line
 
-`utilifyctl` reads and changes what the dashboard and the menu do, from a
+`utilifyctl` reads and changes what the deck and the menu do, from a
 terminal. It talks to the running app, so a change made with it shows up in
-the menu bar and the dashboard straight away, and a change made in the
-dashboard shows up in `utilifyctl` on its next refresh. The workbench's
+the menu bar and the deck straight away, and a change made in the
+deck shows up in `utilifyctl` on its next refresh. The workbench's
 operations aren't in it yet; `utilifyctl workbench open` opens the window.
 
 ```sh
 utilifyctl                       # the overview
-utilifyctl watch                 # a live view of the dashboard's tabs
+utilifyctl watch                 # a live view, one tab per part of the deck
 utilifyctl network -w            # one tab, live
 utilifyctl speedtest             # runs one and waits; Ctrl-C cancels it
 utilifyctl speedtest copy        # the last result, on the clipboard
@@ -232,7 +261,7 @@ utilifyctl sensors
 utilifyctl settings              # every setting, with its key
 utilifyctl settings set awake_allow_display_sleep off
 utilifyctl health run            # health fix <id> runs a check's fix
-utilifyctl open fans             # opens the dashboard on a tab
+utilifyctl open fans             # opens the deck on a panel
 utilifyctl workbench open
 ```
 
@@ -253,12 +282,12 @@ when Utilify isn't running. `utilifyctl launch` starts it. The settings
 commands also work while Utilify is closed: they edit `settings.json`, which
 the app reads when it starts.
 
-Settings take the same values the dashboard offers. On/off settings take `on`
+Settings take the same values the deck offers. On/off settings take `on`
 or `off`. The refresh interval is one of 0.5 s, 1 s, 2 s or 5 s. Yellow
 starts below red, and both stay between 5% and 95%. A temperature sensor can
 be given by id or by name. Fan speeds are clamped to the fan's range, and
 curves run between 20 and 110 °C. Fan changes need the fan helper, as they do
-in the dashboard.
+in the deck.
 
 The app listens on `<Application Support>/dev.utilify.app/cli.sock`. Only
 your user can open it: the file is mode 0600 and the app checks the uid of
@@ -325,23 +354,28 @@ dependencies.
 Debug builds read a few environment variables:
 
 - `UTILIFY_DEV_OPEN_WORKBENCH=1` opens the workbench at launch, if it's built.
-- `UTILIFY_DEV_OPEN_DASHBOARD=1` opens the dashboard at launch. With it,
-  `UTILIFY_DEV_TAB=network` (or `storage`, `awake`, `fans`, `settings`) picks
-  the tab, `UTILIFY_DEV_SPEED_TEST=1` starts a speed test (with its section unfolded),
-  `UTILIFY_DEV_AWAKE=1` starts a 30-minute keep-awake session, and
-  `UTILIFY_DEV_PIN=1` keeps it open when focus moves away.
-- `UTILIFY_DEV_APPEARANCE=light` (or `dark`) overrides the system appearance,
-  for checking both palettes.
-- `UTILIFY_DEV_SCREEN=main` opens the dashboard on the main display, whatever
-  screen the pointer is on. Handy for Retina screenshots.
-- `UTILIFY_DEV_QUIT_AFTER=10` quits through the normal path after 10 s.
+- `UTILIFY_DEV_OPEN_DECK=1` opens the deck at launch. With it,
+  `UTILIFY_DEV_PANEL=network` (or `storage`, `awake`, `fans`, `settings`)
+  picks what it opens on, and `UTILIFY_DEV_PIN=1` keeps it open when focus
+  moves away.
+- `UTILIFY_DEV_SPEED_TEST=1` starts a speed test and `UTILIFY_DEV_AWAKE=1` a
+  30-minute keep-awake session.
+- `UTILIFY_DEV_QUIT_AFTER=10` quits through the normal path after 10 s. This
+  one works in release builds too, for measuring them.
+
+A debug build also draws the deck without running the app, through Rune's
+headless flags. The scenes are hand-built states (`--list-scenes` names them):
+
+```sh
+target/debug/utilify --snap deck.png --scene home --theme dark --scale 2
+```
 
 To try fan control without touching the real fans, run the helper with its
 in-memory SMC and point a debug build at it:
 
 ```sh
 cargo run -p utilify-fanhelper -- --fake --no-root-check --socket /tmp/fans.sock &
-UTILIFY_DEV_FAN_SOCKET=/tmp/fans.sock UTILIFY_DEV_OPEN_DASHBOARD=1 UTILIFY_DEV_TAB=fans cargo run -p utilify-app
+UTILIFY_DEV_FAN_SOCKET=/tmp/fans.sock UTILIFY_DEV_OPEN_DECK=1 UTILIFY_DEV_PANEL=fans cargo run -p utilify-app
 ```
 
 `cargo test -p utilify-core real_helper -- --ignored` (after building
@@ -352,7 +386,7 @@ the keep-awake pill, `UTILIFY_FANS=1` the temperature and fan readout).
 The logo, an extruded "U" with a green level block, is generated by
 `python3 scripts/brand/gen.py`. It writes the app icon source
 (`assets/icons/app/utilify.svg`) and the bare mark for dark and light
-backgrounds (`assets/brand/`, which the dashboard header uses). After changing
+backgrounds (`assets/brand/`). After changing
 it, run `cargo run -p utilify-core --example render_app_icon` to regenerate
 `utilify.png` and `utilify.icns`, which the packager bundles, and
 `python3 scripts/brand/cards.py` to redraw the site's share image and the
@@ -360,14 +394,30 @@ social images.
 
 ## Layout
 
-It uses the same stack as [Guidy](https://github.com/imran-vz/Guidy): a Rust workspace, GPUI through
-`gpui-kit = "=0.7.3"`, `tray-icon` for the status item, objc2 for AppKit, and
-Guidy's Zed One theme. The dashboard uses Geist / Geist Mono; the menu-bar
-text uses Lilex.
+A Rust workspace. The windows are drawn with
+[Rune](https://github.com/anomalyco/rune), a pre-release framework pulled as a
+git dependency at a pinned revision (the `[patch.crates-io]` lines in
+`Cargo.toml` must name the same one). objc2 covers the AppKit calls Rune has
+no API for. The deck uses Geist and Geist Mono.
+
+The model runs on a thread of its own (`engine.rs`) and never touches the UI.
+With the deck closed, a tick is a few counter reads and one layer swap in the
+menu bar: about 1.5 ms of CPU a second and 16 MB of memory on an M4 Pro,
+against 14 ms and 20 MB for the GPUI version this replaced. What made the
+difference:
+
+- The strip is a Core Animation layer over a blank status item. Giving the
+  item a new image made AppKit redraw the button and its copies on other
+  displays, about 9 ms each time.
+- The menu is built when it opens, not updated every tick.
+- The deck's window, renderer and GPU device exist only while it is open.
+- The tooltip no longer changes every second.
+- Finder's free-space figure (7 ms) is read only when the file system's own
+  free count has moved, and the fans every 4 s while nothing drives them.
 
 ```
 crates/
-├─ utilify-core/   No UI and no gpui dependency.
+├─ utilify-core/   No UI.
 │    net.rs       sysctl(NET_RT_IFLIST2): 64-bit byte counters + link speed per
 │                 interface; NetMeter turns readings into rates. Only physical
 │                 `enN` ports are counted (VPN `utun` traffic also crosses them).
@@ -382,12 +432,14 @@ crates/
 │                 (<Application Support>/dev.utilify.app/fans.json)
 │    fans/        client.rs (the helper's socket), controller.rs (one tick:
 │                 targets, only-changed SETs, PINGs, AUTO ALL), service.rs
-│                 (the 2 s background thread)
+│                 (the background thread: every 2 s, or 4 s while idle)
 │    power.rs     AC or battery, charge, Low Power Mode (IOKit power sources)
 │    alerts.rs    the notification rules: debounce, repeats, snooze, retract
 │    health.rs    the periodic self-checks
 │    monitor.rs   one tick: rates, rolling history, session totals, cached disk
-│    icon.rs      menu-bar SVG + resvg rasterizer
+│    dither.rs    one-bit drawing with ordered dither
+│    strip.rs     the menu-bar strip, drawn into a pixel buffer
+│    workbench.rs finds and starts utilify-workbench, or brings it forward
 │    ipc.rs       utilifyctl's socket: requests, snapshots, client and server
 │    format.rs, history.rs, settings.rs (<Application Support>/dev.utilify.app/settings.json)
 ├─ utilify-smc/    The SMC: keys, typed values, fans, temperatures (IOKit, no root
@@ -396,31 +448,31 @@ crates/
 ├─ utilify-fanhelper/  binary `utilify-fanhelper`, the root LaunchDaemon that sets
 │                 fan speeds. `--socket <path> --no-root-check` (and `--fake` for an
 │                 in-memory SMC) run it as a normal user for testing.
-├─ utilify-cli/    binary `utilifyctl`. No gpui dependency.
+├─ utilify-cli/    binary `utilifyctl`. No UI framework.
 │    main.rs      the commands, and the live view's loop
-│    view.rs      what each command shows, one renderer per dashboard tab
+│    view.rs      what each command shows, one renderer per tab of the live view
 │    chart.rs     sparklines, column charts and bars from block characters
 │    term.rs      colour, size, the live view's screen and keys (libc, no
 │                 terminal library)
 │    parse.rs     durations, times, modes, fans, controls and presets
 └─ utilify-app/    binary `utilify`
-     lib.rs       startup (Accessory policy), sampler timer, tray event loop
-     control.rs   answers utilifyctl on the main thread, through the same
-                  functions as the menu and the dashboard
-     tray.rs      status item, menu, icon updates (main thread only)
-     dashboard.rs the GPUI popover: the six tabs, shortcuts, toasts, and
-                  opening and closing the window
-     dashboard/awake.rs  the Awake tab and Overview's keep-awake control
-     dashboard/fans.rs   the Fans tab: banners, presets, fans, sensors
-     dashboard/status.rs problem banners, the Notifications and Health sections
+     lib.rs       startup, and the shell: opening and closing the deck,
+                  the status item's events, notification clicks
+     engine.rs    the model and its thread: sampling, settings, keep awake,
+                  fans, the speed test; makes snapshots while the deck is open
+     status.rs    the status item: the strip as layers, the menu, the tooltip
+     control.rs   answers utilifyctl on the engine thread, through the same
+                  model methods as the menu and the deck
+     deck.rs      the deck: state, zooming, shortcuts
+     deck/        one module per instrument (network, thermal, storage, awake,
+                  system), draw.rs (the dithered pictures), kit.rs (the parts
+                  they share), theme.rs, logic.rs, scenes.rs (headless states)
+     notify.rs    Notification Center
      system.rs    running apps (NSWorkspace) and launch at login (SMAppService)
-     ui.rs        the design system: light and dark colours, the type and
-                  corner scales, and the parts both windows are built from
-     placement.rs dashboard position and height under the clicked status item
-     workbench.rs finds and starts utilify-workbench, or brings it forward
+     placement.rs where the deck goes under the status item
 
 workbench/          A second workspace: needs ../utilify-codecs (see Install)
-├─ utilify-chef/   The workbench engine. No UI and no gpui dependency.
+├─ utilify-chef/   The workbench engine. No UI.
 │    dish.rs      the value between operations, with CyberChef's text/bytes rules
 │    args.rs      argument kinds (CyberChef's), values and typed access
 │    recipe.rs    steps, baking, breakpoints; CyberChef JSON, chef format, URLs
@@ -428,10 +480,16 @@ workbench/          A second workspace: needs ../utilify-codecs (see Install)
 │    catalog.rs   CyberChef's full category list, ported or not
 │    session.rs   the workbench state kept across launches
 │    tests/cyberchef_vectors.rs  CyberChef's own operation tests, run on the port
-└─ utilify-workbench/  binary `utilify-workbench`, drawn with utilify-app's ui.rs
+└─ utilify-workbench/  binary `utilify-workbench`, drawn with Rune
      main.rs      one copy at a time (workbench.lock), then the window
-     workbench.rs the window: state, baking, persistence, header
-     workbench/   operations list, recipe steps, input/output, widgets
+     app.rs       state, shortcuts, persistence
+     shell.rs     the tool rail and the title band
+     tools/       the registry (mod.rs), pipeline/ and inspect.rs
+     engine.rs    baking on a worker thread, incremental and debounced
+     palette.rs, fuzzy.rs   the ⌘K palette and its search
+     inspector.rs the text and hex views of a stage
+     theme.rs, widgets.rs, tex.rs   colours, shared parts, dither textures
+     scenes.rs    headless states for snapshots
 ```
 
 ### Porting CyberChef operations

@@ -1,6 +1,6 @@
 //! `utilifyctl`: Utilify from the terminal. It reads and changes the
 //! running app over its socket ([`utilify_core::ipc`]), so the menu bar and
-//! the dashboard follow along. Settings can also be read and changed while
+//! the deck follow along. Settings can also be read and changed while
 //! the app is closed; they're written to the file it loads at launch.
 
 mod chart;
@@ -23,7 +23,7 @@ use utilify_core::settings::{self, Settings};
     version,
     about = "Read and control Utilify from the terminal",
     long_about = "Read and control Utilify from the terminal. Changes go through the running \
-                  app, so the menu bar and the dashboard update as you make them.",
+                  app, so the menu bar and the deck update as you make them.",
     after_help = "Run a command with --help for its options. With no command, shows the overview."
 )]
 struct Cli {
@@ -45,7 +45,7 @@ enum Command {
         #[arg(short, long)]
         watch: bool,
     },
-    /// A live view of the dashboard's tabs (keys 1–6 switch tabs, q quits).
+    /// A live view of the deck's panels (keys 1–6 switch tabs, q quits).
     Watch {
         #[arg(value_enum, default_value_t = Tab::Overview)]
         tab: Tab,
@@ -94,7 +94,7 @@ enum Command {
         #[command(subcommand)]
         action: Option<HealthAction>,
     },
-    /// Problems shown as banners in the dashboard.
+    /// Problems shown as banners in the deck.
     Problems {
         #[command(subcommand)]
         action: Option<ProblemsAction>,
@@ -111,7 +111,7 @@ enum Command {
         #[arg(value_enum)]
         state: Option<OnOff>,
     },
-    /// Open the dashboard, on a tab (starts Utilify if it isn't running).
+    /// Open the deck, on a tab (starts Utilify if it isn't running).
     Open {
         #[arg(value_enum)]
         tab: Option<DashboardTab>,
@@ -135,7 +135,7 @@ enum SpeedtestAction {
     Cancel,
     /// Show the last result.
     Status,
-    /// Put the last result on the clipboard, as the dashboard's Copy does.
+    /// Put the last result on the clipboard, as the deck's Copy does.
     Copy,
 }
 
@@ -175,7 +175,7 @@ enum FansAction {
         after_help = "Examples:\n  utilifyctl fans set 0 3000\n  utilifyctl fans set left max\n  \
                             utilifyctl fans set right curve cpu_core_average 50 85\n  \
                             utilifyctl fans set 1 auto\n\nInside one of your presets this edits the \
-                            preset; otherwise the fans switch to Custom, as in the dashboard."
+                            preset; otherwise the fans switch to Custom, as in the deck."
     )]
     Set {
         /// The fan's number or name, as `utilifyctl fans` shows.
@@ -636,7 +636,7 @@ fn run(command: Command, ctx: &mut Ctx) -> Result<()> {
                 .to_string()
             });
             ctx.send(Request::OpenDashboard { tab })?;
-            ctx.done("Opened the dashboard");
+            ctx.done("Opened the deck");
             Ok(())
         }
         Command::Workbench {
@@ -971,7 +971,7 @@ fn wait_for_speed_test(ctx: &mut Ctx, run: u64) -> Result<()> {
         let raw = polled?;
         let id = run;
         // Anything but this run, running or finished, means it was
-        // cancelled (from the dashboard or another utilifyctl), which puts
+        // cancelled (from the deck or another utilifyctl), which puts
         // the previous result back.
         if raw.speed_test_run != id || matches!(raw.speed_test, SpeedTestState::Idle) {
             if tty {

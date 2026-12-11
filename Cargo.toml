@@ -25,9 +25,10 @@ codegen-units = 1
 strip = true
 panic = "unwind"
 
-# block 0.1.6 (via metal and cocoa, pulled in by gpui-kit) declares an extern
-# static of an uninhabited type, which a future Rust will reject. The vendored
-# copy swaps that type for an opaque struct. Drop this once gpui stops using
-# block 0.1.
+# Rune (the UI framework) ships patched copies of these; every Rune
+# dependency and patch line has to name the same revision.
 [patch.crates-io]
-block = { path = "vendor/block" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "9f45b2a55071291f419b9fe9e9638416fcef3e41" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "9f45b2a55071291f419b9fe9e9638416fcef3e41" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "9f45b2a55071291f419b9fe9e9638416fcef3e41" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "9f45b2a55071291f419b9fe9e9638416fcef3e41" }

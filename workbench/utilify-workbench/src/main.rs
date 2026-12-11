@@ -1,36 +1,45 @@
-//! `utilify-workbench`: Utilify's data workbench, in its own process. The
-//! app starts it from the menu, the dashboard or `utilifyctl workbench
-//! open` (see `utilify_app::workbench`), and it lives next to the app's
-//! executable. A second copy brings the first forward and quits.
+//! Utilify Workbench: a window of data tools, run as its own process so the
+//! menu-bar app stays small.
+//!
+//! The shell (a tool rail, a title band, a command palette) hosts the tools
+//! registered in `tools`. Pipeline, the core of CyberChef, is the first:
+//! input, a chain of operations, output. The engine is `utilify-chef`.
 
-mod workbench;
-
-use gpui_kit::*;
+mod app;
+mod engine;
+mod fuzzy;
+mod inspector;
+mod palette;
+mod scenes;
+mod shell;
+mod tex;
+mod theme;
+mod tools;
+mod widgets;
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    // Held until the process exits, which is when the system lets go of it.
-    let Some(_claim) = utilify_app::workbench::claim() else {
-        log::info!("A workbench is already open; brought it forward");
-        return;
-    };
-    log::info!(
-        "Starting the {} workbench v{}",
-        utilify_core::PRODUCT_NAME,
-        env!("CARGO_PKG_VERSION")
-    );
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
-    gpui_kit::application()
-        .with_assets(utilify_app::assets::AppAssets)
-        .with_quit_mode(QuitMode::Explicit)
-        .run(move |cx| {
-            // A normal app while it runs: Dock icon, app switcher, menu bar.
-            // The bundle's LSUIElement would otherwise keep it out of them.
-            #[cfg(target_os = "macos")]
-            cx.set_activation_policy(ActivationPolicy::Regular);
-            gpui_kit::init(cx);
-            utilify_app::theme::init(cx);
-            workbench::init(cx);
-            workbench::open(cx);
-        });
+    // Headless runs (`--snap`) draw to a file and may run beside a real
+    // window, so only a real window takes the lock.
+    let headless = std::env::args().any(|a| a == "--snap");
+    let _lock = if headless {
+        None
+    } else {
+        // One workbench at a time: a second launch leaves the first alone.
+        match utilify_core::workbench::claim() {
+            Some(lock) => Some(lock),
+            None => {
+                log::info!("The workbench is already running");
+                return;
+            }
+        }
+    };
+    log::info!("Starting {} Workbench", utilify_core::PRODUCT_NAME);
+
+    let app = app::build();
+    // The app bundle is a menu-bar agent (LSUIElement); this window wants
+    // a Dock icon and the menu bar while it's open.
+    app.handle().set_dock_icon(true);
+    app.run();
 }

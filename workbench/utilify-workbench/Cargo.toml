@@ -10,9 +10,10 @@ name = "utilify-workbench"
 path = "src/main.rs"
 
 [dependencies]
-utilify-app = { path = "../../crates/utilify-app" }
 utilify-core = { path = "../../crates/utilify-core" }
 utilify-chef = { path = "../utilify-chef" }
-gpui-kit = "=0.7.3"
+# macOS only, with our own fonts: no bundled Inter, no media, no Linux or web
+# backends. Debug builds have Rune's headless flags (--snap, --scene, --tree).
+rune = { git = "https://github.com/anomalyco/rune", rev = "9f45b2a55071291f419b9fe9e9638416fcef3e41", default-features = false, features = ["accessibility", "metal-backend", "native-file-dialog"] }
 log = "0.4"
 env_logger = "0.11"

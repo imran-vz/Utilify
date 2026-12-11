@@ -76,7 +76,7 @@ pub fn open() -> Result<(), String> {
 }
 
 fn lock_path() -> Option<PathBuf> {
-    utilify_core::settings::default_path().map(|p| p.with_file_name("workbench.lock"))
+    crate::settings::default_path().map(|p| p.with_file_name("workbench.lock"))
 }
 
 /// The process id of the running workbench, from its lock file.

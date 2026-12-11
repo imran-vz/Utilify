@@ -14,6 +14,12 @@ use std::time::{Duration, Instant};
 /// Silicon fan keys only).
 pub const CONTROL_SUPPORTED: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 
+/// How often the fans are read while nothing drives them and nobody is
+/// looking at the whole sensor list: the menu bar's two numbers don't need
+/// more, and a reading costs about as much as everything else the app does
+/// in a second.
+pub const IDLE_TICK: Duration = Duration::from_secs(4);
+
 /// What the UI shows, from the latest tick.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FanSnapshot {
@@ -141,7 +147,8 @@ fn run(
         };
         on_update(last.clone());
 
-        match rx.recv_timeout(report.retry_in.unwrap_or(TICK)) {
+        let tick = if all { TICK } else { IDLE_TICK };
+        match rx.recv_timeout(report.retry_in.unwrap_or(tick)) {
             Ok(Command::Settings(s)) => {
                 settings = s;
                 controller.retry_now();

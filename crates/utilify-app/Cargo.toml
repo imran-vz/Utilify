@@ -1,6 +1,6 @@
 [package]
 name = "utilify-app"
-description = "Utilify: menu-bar network and storage monitor (GPUI)"
+description = "Utilify: menu-bar network and storage monitor (Rune)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,26 +13,26 @@ path = "src/lib.rs"
 name = "utilify"
 path = "src/main.rs"
 
+[features]
+# Rune's headless flags (--snap, --tree) in release builds.
+tooling = ["rune/tooling"]
+
 [dependencies]
 utilify-core = { path = "../utilify-core" }
 utilify-smc = { path = "../utilify-smc" }
-gpui-kit = "=0.7.3"
-tray-icon = "0.24"
+# The fonts come from assets/fonts, so Rune's embedded ones are left out.
+rune = { git = "https://github.com/anomalyco/rune", rev = "9f45b2a55071291f419b9fe9e9638416fcef3e41", default-features = false, features = ["accessibility", "metal-backend"] }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "9f45b2a55071291f419b9fe9e9638416fcef3e41" }
 log = "0.4"
 env_logger = "0.11"
-smol = "2"
-rust-embed = "8"
 anyhow = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = "0.3"
-objc2-app-kit = { version = "0.3", features = ["NSScreen", "NSEvent", "NSWindow", "NSView", "NSResponder", "NSApplication", "NSRunningApplication", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSGeometry", "NSData", "NSDictionary", "NSProcessInfo", "NSThread"] }
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSRunningApplication", "NSWorkspace"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
-raw-window-handle = "0.6"
-
-[dev-dependencies]
-gpui-kit = { version = "=0.7.3", features = ["test-support"] }
+dispatch2 = "0.3"
 
 # `cargo packager --release -p utilify-app` (paths are relative to this file).
 # Unsigned: macOS gets an ad-hoc signature ("-").
