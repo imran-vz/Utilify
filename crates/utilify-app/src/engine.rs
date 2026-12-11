@@ -1,12 +1,20 @@
-//! The app's model: the sampling [`Monitor`], settings, the stored disk
-//! history, the speed test, keep-awake sessions and fan control. Views
-//! observe it; [`spawn_sampler`] advances it on a timer, and the fan thread
-//! ([`FanService`]) posts its own snapshots.
+//! The engine: the app's model on a thread of its own. It holds the
+//! sampling [`Monitor`], settings, the stored disk history, the speed test,
+//! keep-awake sessions and fan control, and advances them on a timer.
+//!
+//! Nothing here touches the UI. After every change the engine calls the
+//! hook it was started with, on its own thread; the hook redraws the status
+//! item and, only while the deck is open, hands it a [`Snapshot`]. With the
+//! deck closed a tick is a few counter reads and a strip that usually
+//! hasn't changed.
+//!
+//! Everything else reaches the model through [`Engine::run`] (fire and
+//! forget) or [`Engine::ask`] (wait for the answer), which queue a closure
+//! for the engine thread.
 
-use gpui_kit::*;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use utilify_core::alerts::{
     AlertEvent, AlertInputs, AlertKind, Alerts, AwakeInputs, FanInputs, StorageInputs, Thermal,
@@ -23,7 +31,12 @@ use utilify_core::monitor::Monitor;
 use utilify_core::power::{self, PowerState};
 use utilify_core::settings::{self, Settings};
 use utilify_core::speedtest::{self, SpeedTestResult};
+use utilify_core::disk::DiskUsage;
+use utilify_core::history::RatePoint;
+use utilify_core::net::NetRates;
 use utilify_smc::FanInfo;
+
+pub use crate::notify::{Notice, NoticeAction};
 
 /// How often the power source is read.
 const POWER_EVERY: Duration = Duration::from_secs(5);
@@ -89,7 +102,9 @@ pub enum SpeedTest {
     Failed(String),
 }
 
-pub struct Stats {
+pub struct Model {
+    /// For work that comes back later: the speed test, the self-checks.
+    engine: Engine,
     pub monitor: Monitor,
     pub settings: Settings,
     settings_path: Option<PathBuf>,
@@ -100,14 +115,14 @@ pub struct Stats {
     speed_test_cancel: Option<Arc<AtomicBool>>,
     /// What the speed test showed before the current run, restored on cancel.
     speed_test_before: SpeedTest,
-    /// Runs started so far, and the one whose state [`Stats::speed_test`]
+    /// Runs started so far, and the one whose state [`Model::speed_test`]
     /// shows (0 for none), so a waiting `utilifyctl` can tell its own
     /// result from one a cancel put back.
     speed_test_runs: u64,
     pub speed_test_run: u64,
     speed_test_before_run: u64,
     /// The notification rules, and the system thermal state they watch
-    /// (set by the sampler from gpui).
+    /// (read every tick).
     pub alerts: Alerts,
     pub thermal: Thermal,
     pub keep_awake: KeepAwake,
@@ -140,12 +155,13 @@ pub struct Stats {
     retried_at: Option<Instant>,
 }
 
-impl Stats {
-    pub fn new(settings: Settings, settings_path: Option<PathBuf>) -> Self {
+impl Model {
+    fn new(engine: Engine, settings: Settings, settings_path: Option<PathBuf>) -> Self {
         let disk_history_path = disk_history::default_path();
         let awake_path = awake::default_path();
         let fan_settings_path = fans::default_path();
         Self {
+            engine,
             monitor: Monitor::default(),
             settings,
             settings_path,
@@ -298,30 +314,28 @@ impl Stats {
         self.health_running
     }
 
-    /// Run the self-checks off the main thread, then add the app's own:
+    /// Run the self-checks on a thread of their own, then add the app's:
     /// the fan helper, launch at login.
-    pub fn run_health(&mut self, cx: &mut Context<Self>) {
+    pub fn run_health(&mut self) {
         if self.health_running {
             return;
         }
         self.health_running = true;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let mut checks = smol::unblock(health::run_core_checks).await;
-            let _ = this.update(cx, |s, cx| {
-                checks.extend(s.app_checks());
+        let engine = self.engine.clone();
+        spawn("health", move || {
+            let mut checks = health::run_core_checks();
+            engine.run(move |m| {
+                checks.extend(m.app_checks());
                 for c in &checks {
                     if c.status != Health::Ok {
                         log::warn!("Health check {}: {}", c.name, c.detail);
                     }
                 }
-                s.health = checks;
-                s.health_at = Some(Instant::now());
-                s.health_running = false;
-                cx.notify();
+                m.health = checks;
+                m.health_at = Some(Instant::now());
+                m.health_running = false;
             });
-        })
-        .detach();
+        });
     }
 
     /// Checks only the app can make.
@@ -398,34 +412,16 @@ impl Stats {
         vec![helper, sensors, login]
     }
 
-    /// Start the fan thread; its snapshots land in [`Stats::fans`].
-    pub fn start_fans(&mut self, cx: &mut Context<Self>) {
-        let (tx, rx) = smol::channel::unbounded();
+    /// Start the fan thread; its snapshots land in [`Model::fans`].
+    fn start_fans(&mut self) {
+        let tx = self.engine.tx.clone();
         self.fan_service = Some(FanService::spawn(
             self.fan_settings.clone(),
             helper_paths(),
             move |snapshot| {
-                let _ = tx.try_send(snapshot);
+                let _ = tx.send(Msg::Fans(Box::new(snapshot)));
             },
         ));
-        cx.spawn(async move |this, cx| {
-            while let Ok(mut snapshot) = rx.recv().await {
-                // Only the newest matters.
-                while let Ok(newer) = rx.try_recv() {
-                    snapshot = newer;
-                }
-                if this
-                    .update(cx, |s, cx| {
-                        s.fans = snapshot;
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-            }
-        })
-        .detach();
     }
 
     /// The fans as last read, for edits that depend on them.
@@ -437,7 +433,6 @@ impl Stats {
     pub fn update_fan_settings(
         &mut self,
         f: impl FnOnce(&mut FanSettings, &[FanInfo]),
-        cx: &mut Context<Self>,
     ) {
         let infos = self.fan_infos();
         f(&mut self.fan_settings, &infos);
@@ -445,14 +440,16 @@ impl Stats {
         if let Some(service) = &self.fan_service {
             service.set_settings(self.fan_settings.clone());
         }
-        cx.notify();
     }
 
-    /// Which sensors the fan thread reads every tick: all of them for the
-    /// dashboard and `utilifyctl`, the one the menu bar shows, or (when
-    /// nothing shows them) only what a fan curve needs.
-    pub fn want_fan_sensors(&mut self, all: bool) {
-        let demand = if all {
+    /// Tell the fan thread which sensors to read every tick: all of them
+    /// while the deck or `utilifyctl` shows them, the one the menu bar
+    /// shows, or (when nothing shows them) only what a fan curve needs.
+    fn sync_sensor_demand(&mut self) {
+        let cli = self
+            .cli_sensors_at
+            .is_some_and(|t| t.elapsed() < crate::control::SENSORS_FOR);
+        let demand = if self.engine.watching() || cli {
             SensorDemand::All
         } else if self.settings.show_temp {
             SensorDemand::Only(vec![self.settings.menu_temp_sensor.clone()])
@@ -467,17 +464,28 @@ impl Stats {
         }
     }
 
+    /// `utilifyctl` asked for the sensors: read them all for a while.
+    pub fn want_sensors_for_cli(&mut self) {
+        self.cli_sensors_at = Some(Instant::now());
+        self.sync_sensor_demand();
+    }
+
     /// Sample the OS counters, advance the keep-awake session, and store
     /// disk usage when a sample is due. Returns what to post and take back
     /// in Notification Center.
     pub fn tick(&mut self, now: Instant) -> Outbox {
+        self.thermal = thermal_state();
         self.monitor.tick(now);
+        self.sync_sensor_demand();
+        if self.health_due(now) {
+            self.run_health();
+        }
         let mut out = Outbox::default();
         let signals = self.awake_signals();
         if self.keep_awake.tick(now, &signals) {
             log::info!("Keep-awake session ended");
             if self.settings.notify_enabled && self.settings.awake_notify_end {
-                out.post.push(SystemNotification {
+                out.post.push(Notice {
                     tag: "awake-ended".into(),
                     title: "Keep-awake session ended".into(),
                     body: "Your Mac can sleep normally again.".into(),
@@ -499,14 +507,14 @@ impl Stats {
             .tick(&self.alert_inputs(now), &self.settings.alert_prefs())
         {
             match event {
-                AlertEvent::Post(a) => out.post.push(SystemNotification {
+                AlertEvent::Post(a) => out.post.push(Notice {
                     tag: a.kind.tag().into(),
                     title: a.title.into(),
                     body: a.body.into(),
                     actions: a
                         .actions
                         .into_iter()
-                        .map(|(id, label)| SystemNotificationAction {
+                        .map(|(id, label)| NoticeAction {
                             id: id.into(),
                             label: label.into(),
                         })
@@ -577,7 +585,7 @@ impl Stats {
     }
 
     /// Start a speed test in the background, unless one is running.
-    pub fn start_speed_test(&mut self, cx: &mut Context<Self>) {
+    pub fn start_speed_test(&mut self) {
         if matches!(self.speed_test, SpeedTest::Running { .. }) {
             return;
         }
@@ -592,17 +600,16 @@ impl Stats {
                 started: Instant::now(),
             },
         );
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let flag = cancel.clone();
-            let result = smol::unblock(move || speedtest::run(&flag)).await;
-            let _ = this.update(cx, |s, cx| {
+        let engine = self.engine.clone();
+        spawn("speed-test", move || {
+            let result = speedtest::run(&cancel);
+            engine.clone().run(move |m| {
                 // A cancelled run already restored the previous state.
                 if cancel.load(Ordering::Relaxed) {
                     return;
                 }
-                s.speed_test_cancel = None;
-                s.speed_test = match result {
+                m.speed_test_cancel = None;
+                m.speed_test = match result {
                     Ok(result) => SpeedTest::Done {
                         result,
                         finished: Instant::now(),
@@ -612,9 +619,9 @@ impl Stats {
                         SpeedTest::Failed(e.to_string())
                     }
                 };
-                // Closed the dashboard while it ran: say how it went.
-                if s.settings.alert_prefs().allows_speed_test() && !crate::dashboard::is_open(cx) {
-                    let (title, body) = match &s.speed_test {
+                // Closed the deck while it ran: say how it went.
+                if m.settings.alert_prefs().allows_speed_test() && !engine.watching() {
+                    let (title, body) = match &m.speed_test {
                         SpeedTest::Done { result, .. } => (
                             "Speed test finished",
                             format!(
@@ -625,31 +632,28 @@ impl Stats {
                         ),
                         _ => (
                             "Speed test didn't finish",
-                            "Open the Network tab to try again.".to_string(),
+                            "Open the network panel to try again.".to_string(),
                         ),
                     };
-                    cx.show_system_notification(SystemNotification {
+                    crate::notify::post(&Notice {
                         tag: "speed-test".into(),
                         title: title.into(),
-                        body: body.into(),
+                        body,
                         actions: Vec::new(),
                     });
                 }
-                cx.notify();
             });
-        })
-        .detach();
+        });
     }
 
     /// Stop the running test and go back to what was shown before it.
-    pub fn cancel_speed_test(&mut self, cx: &mut Context<Self>) {
+    pub fn cancel_speed_test(&mut self) {
         let Some(cancel) = self.speed_test_cancel.take() else {
             return;
         };
         cancel.store(true, Ordering::Relaxed);
         self.speed_test = std::mem::take(&mut self.speed_test_before);
         self.speed_test_run = self.speed_test_before_run;
-        cx.notify();
     }
 
     /// Start a keep-awake session, replacing a running one. `subject` names
@@ -659,7 +663,6 @@ impl Stats {
         mode: Mode,
         activation: Activation,
         subject: Option<String>,
-        cx: &mut Context<Self>,
     ) {
         self.keep_awake.start(Session::new(
             mode,
@@ -669,18 +672,16 @@ impl Stats {
             awake::local_secs_of_day(),
         ));
         self.sync_awake();
-        cx.notify();
     }
 
-    pub fn stop_keep_awake(&mut self, cx: &mut Context<Self>) {
+    pub fn stop_keep_awake(&mut self) {
         self.keep_awake.stop(Instant::now());
         self.sync_awake();
-        cx.notify();
     }
 
     /// On quit: end the session so its last stretch is saved, release the
     /// assertion, and put the fans back to automatic.
-    pub fn shutdown(&mut self) {
+    fn shutdown(&mut self) {
         self.keep_awake.stop(Instant::now());
         self.sync_awake();
         if let Some(service) = self.fan_service.take()
@@ -705,11 +706,11 @@ impl Stats {
         }
     }
 
-    pub fn update_settings(&mut self, f: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+    pub fn update_settings(&mut self, f: impl FnOnce(&mut Settings)) {
         f(&mut self.settings);
         self.sync_awake();
         self.save(Store::Settings);
-        cx.notify();
+        self.sync_sensor_demand();
     }
 }
 
@@ -766,64 +767,226 @@ fn helper_paths() -> HelperPaths {
     HelperPaths::default()
 }
 
-/// Global handle so tray events can reach the model.
-pub struct StatsGlobal(pub Entity<Stats>);
-
-/// Notifications to post and to take back, from one [`Stats::tick`].
+/// Notifications to post and to take back, from one [`Model::tick`].
 #[derive(Default)]
 pub struct Outbox {
-    pub post: Vec<SystemNotification>,
+    pub post: Vec<Notice>,
     pub retract: Vec<&'static str>,
 }
-impl Global for StatsGlobal {}
 
-pub fn stats(cx: &App) -> Entity<Stats> {
-    cx.global::<StatsGlobal>().0.clone()
+/// What the deck draws from: a copy of the model's readable parts, made
+/// only while the deck is open.
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub at: Instant,
+    pub settings: Settings,
+    pub rates: NetRates,
+    /// Recent rates, oldest first (up to `monitor::HISTORY_LEN`).
+    pub history: Vec<RatePoint>,
+    /// Bytes (received, sent) since launch.
+    pub totals: (u64, u64),
+    pub disk: Option<DiskUsage>,
+    pub disk_history: DiskHistory,
+    pub speed_test: SpeedTest,
+    pub thermal: Thermal,
+    pub awake: Option<Session>,
+    /// The running session in words, e.g. "42 min left".
+    pub awake_status: Option<String>,
+    /// Time kept awake over all sessions.
+    pub awake_total: Duration,
+    pub fans: FanSnapshot,
+    pub fan_settings: FanSettings,
+    pub power: PowerState,
+    pub health: Vec<Check>,
+    pub health_at: Option<Instant>,
+    pub health_running: bool,
+    pub problems: Vec<Problem>,
+    /// Launch at login (`None`: not available in this build or macOS).
+    pub login: Option<bool>,
+    pub workbench_available: bool,
 }
 
-fn thermal(state: ThermalState) -> Thermal {
-    match state {
-        ThermalState::Nominal => Thermal::Nominal,
-        ThermalState::Fair => Thermal::Fair,
-        ThermalState::Serious => Thermal::Serious,
-        ThermalState::Critical => Thermal::Critical,
+impl Model {
+    pub fn snapshot(&self) -> Snapshot {
+        let now = Instant::now();
+        Snapshot {
+            at: now,
+            settings: self.settings.clone(),
+            rates: self.monitor.rates().clone(),
+            history: self
+                .monitor
+                .history()
+                .tail(utilify_core::monitor::HISTORY_LEN),
+            totals: self.monitor.session_totals(),
+            disk: self.monitor.disk(),
+            disk_history: self.disk_history.clone(),
+            speed_test: self.speed_test.clone(),
+            thermal: self.thermal,
+            awake: self.keep_awake.session().cloned(),
+            awake_status: self.keep_awake.status(now),
+            awake_total: self.keep_awake.total(),
+            fans: self.fans.clone(),
+            fan_settings: self.fan_settings.clone(),
+            power: self.power,
+            health: self.health.clone(),
+            health_at: self.health_at,
+            health_running: self.health_running,
+            problems: self.problems.clone(),
+            login: crate::system::login::enabled_cached(),
+            workbench_available: utilify_core::workbench::is_available(),
+        }
     }
 }
 
-/// Sample now, then every `settings.interval` (re-read each tick, so changes
-/// apply from the next one). `on_tick` runs after each sample.
-pub fn spawn_sampler(
-    stats: Entity<Stats>,
-    on_tick: impl Fn(&Entity<Stats>, &mut App) + 'static,
-    cx: &mut App,
-) {
-    cx.spawn(async move |cx| {
-        loop {
-            let interval = cx.update(|cx| {
-                let thermal = thermal(cx.thermal_state());
-                let out = stats.update(cx, |s, cx| {
-                    s.thermal = thermal;
-                    let now = Instant::now();
-                    let out = s.tick(now);
-                    if s.health_due(now) {
-                        s.run_health(cx);
+type Job = Box<dyn FnOnce(&mut Model) + Send>;
+
+enum Msg {
+    Job(Job),
+    Fans(Box<FanSnapshot>),
+    /// The deck opened or closed.
+    Watching,
+    Shutdown(mpsc::Sender<()>),
+}
+
+/// The handle to the engine thread. Cheap to clone.
+#[derive(Clone)]
+pub struct Engine {
+    tx: mpsc::Sender<Msg>,
+    watching: Arc<AtomicBool>,
+}
+
+impl Engine {
+    /// Start the engine. `on_change` runs on its thread after every tick and
+    /// every change, with the model and whether the deck is open.
+    pub fn start(
+        settings: Settings,
+        settings_path: Option<PathBuf>,
+        mut on_change: impl FnMut(&Model, bool) + Send + 'static,
+    ) -> Engine {
+        let (tx, rx) = mpsc::channel();
+        let engine = Engine {
+            tx,
+            watching: Arc::new(AtomicBool::new(false)),
+        };
+        let handle = engine.clone();
+        spawn("engine", move || {
+            let mut model = Model::new(handle.clone(), settings, settings_path);
+            model.start_fans();
+            let mut next = Instant::now();
+            loop {
+                let now = Instant::now();
+                if now >= next {
+                    let out = model.tick(now);
+                    for tag in out.retract {
+                        log::info!("Retracting notification {tag}");
+                        crate::notify::retract(tag);
                     }
-                    cx.notify();
-                    out
-                });
-                for tag in out.retract {
-                    log::info!("Retracting notification {tag}");
-                    cx.dismiss_system_notification(tag);
+                    for notice in &out.post {
+                        log::info!("Notifying: {}", notice.title);
+                        crate::notify::post(notice);
+                    }
+                    on_change(&model, handle.watching());
+                    // From the deadline, not from now, so ticks don't drift;
+                    // after a sleep or a long stall, start over.
+                    next += model.settings.interval();
+                    if next <= now {
+                        next = now + model.settings.interval();
+                    }
+                    continue;
                 }
-                for alert in out.post {
-                    log::info!("Notifying: {}", alert.title);
-                    cx.show_system_notification(alert);
+                match rx.recv_timeout(next - now) {
+                    Ok(Msg::Job(job)) => {
+                        job(&mut model);
+                        // A new interval applies from now.
+                        next = next.min(Instant::now() + model.settings.interval());
+                        on_change(&model, handle.watching());
+                    }
+                    Ok(Msg::Fans(snapshot)) => {
+                        model.fans = *snapshot;
+                        // The strip picks it up on the next tick; only an
+                        // open deck needs it sooner.
+                        if handle.watching() {
+                            on_change(&model, true);
+                        }
+                    }
+                    Ok(Msg::Watching) => {
+                        model.sync_sensor_demand();
+                        on_change(&model, handle.watching());
+                    }
+                    Ok(Msg::Shutdown(done)) => {
+                        model.shutdown();
+                        let _ = done.send(());
+                        return;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 }
-                on_tick(&stats, cx);
-                stats.read(cx).settings.interval()
-            });
-            cx.background_executor().timer(interval).await;
+            }
+        });
+        engine
+    }
+
+    /// Change the model on the engine thread. Returns straight away.
+    pub fn run(&self, f: impl FnOnce(&mut Model) + Send + 'static) {
+        let _ = self.tx.send(Msg::Job(Box::new(f)));
+    }
+
+    /// Run `f` on the engine thread and wait for its answer (`None` if the
+    /// engine didn't answer in `within`).
+    pub fn ask<R: Send + 'static>(
+        &self,
+        within: Duration,
+        f: impl FnOnce(&mut Model) -> R + Send + 'static,
+    ) -> Option<R> {
+        let (tx, rx) = mpsc::channel();
+        self.run(move |m| {
+            let _ = tx.send(f(m));
+        });
+        rx.recv_timeout(within).ok()
+    }
+
+    /// Whether the deck is open.
+    pub fn watching(&self) -> bool {
+        self.watching.load(Ordering::Relaxed)
+    }
+
+    /// The deck opened or closed: start or stop making snapshots and
+    /// reading every sensor.
+    pub fn set_watching(&self, on: bool) {
+        if self.watching.swap(on, Ordering::Relaxed) != on {
+            let _ = self.tx.send(Msg::Watching);
         }
-    })
-    .detach();
+    }
+
+    /// On quit: end the keep-awake session, fans back to automatic. Waits
+    /// up to `within`.
+    pub fn shutdown(&self, within: Duration) {
+        let (tx, rx) = mpsc::channel();
+        if self.tx.send(Msg::Shutdown(tx)).is_ok() {
+            let _ = rx.recv_timeout(within);
+        }
+    }
+}
+
+fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
+    if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(f) {
+        log::error!("Starting the {name} thread failed: {e}");
+    }
+}
+
+/// `NSProcessInfo.thermalState`.
+#[cfg(target_os = "macos")]
+fn thermal_state() -> Thermal {
+    use objc2_foundation::{NSProcessInfo, NSProcessInfoThermalState as T};
+    match NSProcessInfo::processInfo().thermalState() {
+        T::Fair => Thermal::Fair,
+        T::Serious => Thermal::Serious,
+        T::Critical => Thermal::Critical,
+        _ => Thermal::Nominal,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn thermal_state() -> Thermal {
+    Thermal::Nominal
 }

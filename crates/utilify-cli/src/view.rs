@@ -1,6 +1,6 @@
 //! What each command shows, as lines of text. The same renderers back the
 //! one-shot commands (`utilifyctl network`) and the live view (`utilifyctl
-//! watch`), and they mirror the dashboard's tabs.
+//! watch`), and they mirror the deck's panels.
 
 use crate::chart;
 use crate::term::{Color, Paint, pad, pad_left, visible_len};
@@ -89,7 +89,7 @@ fn temp_color(celsius: f32) -> Color {
     }
 }
 
-/// The dashboard header's subtitle: link, free space, battery.
+/// The summary line: link, free space, battery.
 fn header(c: &Ctx, s: &Snapshot) -> String {
     let mut parts = vec![];
     match &s.network.link {
@@ -139,7 +139,7 @@ fn power_text(c: &Ctx, s: &Snapshot) -> String {
 }
 
 /// Rate rows: `↓ 12.3 MB/s ▁▂▃▅▇` for each direction, scaled together, as
-/// the dashboard's paired bars are.
+/// the deck's paired bars are.
 fn rate_lines(c: &Ctx, s: &Snapshot) -> Vec<String> {
     let n = &s.network;
     let label_w = 14;
@@ -807,7 +807,7 @@ pub fn sensors(c: &Ctx, s: &Snapshot) -> Vec<String> {
     v
 }
 
-/// Settings, by the dashboard's sections.
+/// Settings, by the deck's sections.
 pub fn settings(
     c: &Ctx,
     s: &utilify_core::settings::Settings,

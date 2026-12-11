@@ -54,7 +54,7 @@ fn eighths(v: f64, max: f64, steps: usize) -> usize {
 /// `values` squeezed or padded into `n` slots, newest on the right: each
 /// slot is the busiest value it covers. A history that hasn't filled
 /// `capacity` yet leaves empty slots on the left, so it fills in from the
-/// right as the dashboard's graph does.
+/// right as the deck's graph does.
 pub fn resample(values: &[f64], capacity: usize, n: usize) -> Vec<Option<f64>> {
     let n = n.max(1);
     let capacity = capacity.max(values.len()).max(1);

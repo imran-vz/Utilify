@@ -42,6 +42,13 @@ pub fn read(path: &Path) -> Option<DiskUsage> {
     statvfs_usage(path)
 }
 
+/// Free bytes on the startup volume as the file system counts them: one
+/// cheap system call. Not the figure to show (it leaves out purgeable
+/// space), but when it hasn't moved, Finder's hasn't either.
+pub fn quick_free_root() -> Option<u64> {
+    statvfs_usage(Path::new("/")).map(|u| u.available)
+}
+
 fn statvfs_usage(path: &Path) -> Option<DiskUsage> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;

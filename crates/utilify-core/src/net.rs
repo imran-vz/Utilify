@@ -140,50 +140,69 @@ pub fn primary_link(ifaces: &[InterfaceCounters]) -> Option<Link> {
 #[cfg(target_os = "macos")]
 pub fn read_interfaces() -> std::io::Result<Vec<InterfaceCounters>> {
     use std::io;
-    use std::mem::size_of;
 
     let mut mib = [libc::CTL_NET, libc::PF_ROUTE, 0, 0, libc::NET_RT_IFLIST2, 0];
-    // The table can grow between the size query and the read; retry.
-    let mut buf: Vec<u8> = Vec::new();
-    for _ in 0..4 {
-        let mut len: libc::size_t = 0;
-        // SAFETY: a size query with a null buffer.
-        let rc = unsafe {
-            libc::sysctl(
-                mib.as_mut_ptr(),
-                mib.len() as u32,
-                std::ptr::null_mut(),
-                &mut len,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        if rc != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        buf.resize(len + len / 8, 0);
-        let mut len = buf.len();
-        // SAFETY: `buf` is `len` bytes long.
-        let rc = unsafe {
-            libc::sysctl(
-                mib.as_mut_ptr(),
-                mib.len() as u32,
-                buf.as_mut_ptr().cast(),
-                &mut len,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        if rc == 0 {
-            buf.truncate(len);
-            break;
-        }
-        let err = io::Error::last_os_error();
-        if err.raw_os_error() != Some(libc::ENOMEM) {
-            return Err(err);
-        }
-        buf.clear();
+    // The table is read every tick and rarely changes size, so the buffer is
+    // kept and the read tried straight away: one system call, not a size
+    // query and then a read. Only when it has outgrown the buffer is the
+    // size asked for.
+    thread_local! {
+        static BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     }
+    BUF.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        let mut read = 0;
+        for _ in 0..4 {
+            if buf.is_empty() {
+                let mut len: libc::size_t = 0;
+                // SAFETY: a size query with a null buffer.
+                let rc = unsafe {
+                    libc::sysctl(
+                        mib.as_mut_ptr(),
+                        mib.len() as u32,
+                        std::ptr::null_mut(),
+                        &mut len,
+                        std::ptr::null_mut(),
+                        0,
+                    )
+                };
+                if rc != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // Room to grow before the next size query.
+                buf.resize(len + len / 4, 0);
+            }
+            let mut len = buf.len();
+            // SAFETY: `buf` is `len` bytes long.
+            let rc = unsafe {
+                libc::sysctl(
+                    mib.as_mut_ptr(),
+                    mib.len() as u32,
+                    buf.as_mut_ptr().cast(),
+                    &mut len,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if rc == 0 {
+                read = len;
+                break;
+            }
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::ENOMEM) {
+                return Err(err);
+            }
+            // Too small now: ask again.
+            buf.clear();
+        }
+        Ok(parse_interfaces(&buf[..read]))
+    })
+}
+
+/// The interfaces in a `NET_RT_IFLIST2` table.
+#[cfg(target_os = "macos")]
+fn parse_interfaces(buf: &[u8]) -> Vec<InterfaceCounters> {
+    use std::mem::size_of;
 
     let mut out = Vec::new();
     let mut offset = 0;
@@ -216,7 +235,7 @@ pub fn read_interfaces() -> std::io::Result<Vec<InterfaceCounters>> {
         }
         offset += msglen;
     }
-    Ok(out)
+    out
 }
 
 /// The name from the link-level address that follows an `RTM_IFINFO2`

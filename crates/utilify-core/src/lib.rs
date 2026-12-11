@@ -9,7 +9,8 @@
 //! - [`disk_history`]: storage use over time, persisted across launches.
 //! - [`fans`]: fan presets and curves, and control through the root helper.
 //! - [`monitor`]: one tick of sampling, plus the rolling history.
-//! - [`icon`]: the menu-bar graph, built as SVG and rasterized with resvg.
+//! - [`dither`]: one-bit drawing with ordered dither, for the strip and charts.
+//! - [`strip`]: the menu-bar strip, drawn into a pixel buffer.
 //! - [`ipc`]: the socket `utilifyctl` uses to read and drive the running app.
 //! - [`format`]: human-readable sizes and rates.
 //! - [`health`]: periodic self-checks of the data directory, tools and files.
@@ -24,11 +25,11 @@ pub mod alerts;
 pub mod awake;
 pub mod disk;
 pub mod disk_history;
+pub mod dither;
 pub mod fans;
 pub mod format;
 pub mod health;
 pub mod history;
-pub mod icon;
 pub mod ipc;
 pub mod monitor;
 pub mod net;
@@ -36,6 +37,8 @@ pub mod power;
 pub mod sensors;
 pub mod settings;
 pub mod speedtest;
+pub mod strip;
+pub mod workbench;
 
 /// Names the per-user data directory.
 pub const APP_IDENTIFIER: &str = "dev.utilify.app";

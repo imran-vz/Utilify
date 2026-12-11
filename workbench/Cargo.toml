@@ -25,6 +25,12 @@ codegen-units = 1
 strip = true
 panic = "unwind"
 
-# Same patch as the main workspace (see ../Cargo.toml).
+# Rune builds against its own forks of these; every Rune line here and in
+# utilify-workbench/Cargo.toml must name the same URL and rev (see
+# ../Cargo.toml, which carries the same patch for the app).
 [patch.crates-io]
-block = { path = "../vendor/block" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "9f45b2a55071291f419b9fe9e9638416fcef3e41" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "9f45b2a55071291f419b9fe9e9638416fcef3e41" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "9f45b2a55071291f419b9fe9e9638416fcef3e41" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "9f45b2a55071291f419b9fe9e9638416fcef3e41" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "9f45b2a55071291f419b9fe9e9638416fcef3e41" }
