@@ -594,7 +594,7 @@ fn input_card(s: &App, ui: &Ui) -> El {
             col()
                 .px(12.0)
                 .py(9.0)
-                .opacity(if p.input_dish.is_none() { 0.45 } else { 1.0 })
+                .opacity(if p.input_summary_stale { 0.45 } else { 1.0 })
                 .child(meter(
                     ui,
                     Some(&p.input_strip),
