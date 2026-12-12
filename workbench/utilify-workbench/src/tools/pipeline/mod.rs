@@ -114,6 +114,10 @@ pub struct Pipeline {
     /// changes.
     input_dish: Option<Arc<Dish>>,
     pub input_summary: Arc<Summary>,
+    /// `input_summary` describes an older input. Cleared only when a bake
+    /// that summarized the current input is applied, so a bake replaced
+    /// before it lands doesn't leave the summary stale.
+    pub input_summary_stale: bool,
     pub input_strip: Pixels,
 
     pub steps: Vec<StepView>,
@@ -153,6 +157,7 @@ impl Pipeline {
             input_file: None,
             input_dish: None,
             input_summary: Arc::new(Summary::default()),
+            input_summary_stale: true,
             input_strip: tex::strip(&[]),
             steps: vec![],
             next_id: 0,
@@ -344,6 +349,7 @@ impl Pipeline {
 
     pub fn input_changed(&mut self) {
         self.input_dish = None;
+        self.input_summary_stale = true;
         self.changed(0);
     }
 
@@ -604,7 +610,6 @@ impl Pipeline {
         let Some(dirty) = self.dirty_from else {
             return;
         };
-        let input_changed = self.input_dish.is_none();
         let input = self.input_dish();
         let outs: Vec<Option<&StageOut>> = self.steps.iter().map(|s| s.out.as_ref()).collect();
         let from = engine::plan(&outs, dirty);
@@ -620,7 +625,7 @@ impl Pipeline {
             steps: self.steps.iter().map(|s| s.step.clone()).collect(),
             from,
             seed,
-            summarize_seed: from == 0 && input_changed,
+            summarize_seed: from == 0 && self.input_summary_stale,
             resume,
             delay,
         };
@@ -645,6 +650,7 @@ impl Pipeline {
         if let Some(summary) = report.seed_summary {
             self.input_strip = tex::strip(&summary.strip);
             self.input_summary = summary;
+            self.input_summary_stale = false;
         }
         let ran = report.outs.len();
         let mut outs = report.outs.into_iter();
@@ -805,6 +811,41 @@ mod tests {
         p.input_changed();
         p.set_auto_bake(true);
         assert_eq!(out(&p), "61 47 6b 3d");
+    }
+
+    #[test]
+    fn a_recipe_edit_mid_bake_still_updates_the_input_summary() {
+        use std::sync::mpsc;
+        let (tx, rx) = mpsc::channel();
+        let baker = Baker::spawn(move |r| {
+            let _ = tx.send(r);
+        });
+        let mut p = Pipeline::new(
+            Session {
+                recipe: TWO.into(),
+                input: "hi".into(),
+                ..Session::default()
+            },
+            None,
+            Some(baker),
+        );
+        let settle = |p: &mut Pipeline| {
+            while p.dirty_from.is_some() {
+                let r = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                p.apply(r);
+            }
+        };
+        settle(&mut p);
+        assert_eq!(p.input_summary.bytes, 2);
+        // Change the input, then edit a step before that bake lands: the
+        // first bake is dropped and the second must summarize the input.
+        p.input.replace_text("hello");
+        p.input_changed();
+        let id = p.steps[1].id;
+        p.set_arg(id, 0, ArgValue::Str("Colon".into()));
+        settle(&mut p);
+        assert_eq!(p.input_summary.bytes, 5);
+        assert!(!p.input_summary_stale);
     }
 
     #[test]

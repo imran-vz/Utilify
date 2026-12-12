@@ -230,10 +230,11 @@ pub fn band(s: &App, ui: &Ui) -> Vec<El> {
             .help("Look at a file's bytes  ⌘O")
             .on_press(app::open_file),
     ];
-    if s.pipeline
-        .bytes_of(crate::tools::pipeline::Sel::Output)
-        .is_some_and(|b| !b.is_empty())
-    {
+    // Borrow the output to check it; copying happens only on press.
+    if matches!(
+        s.pipeline.output(),
+        crate::tools::pipeline::Output::Data(dish, _) if !dish.is_empty()
+    ) {
         out.insert(
             1,
             widgets::button(ui, "inspect-pipeline", "From pipeline", false)
