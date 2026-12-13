@@ -197,6 +197,25 @@ impl FanSettings {
         self.resolve(fans).iter().any(|c| !c.is_auto())
     }
 
+    /// Whether the overheating guard needs every temperature: some fan
+    /// follows a curve or is held below its maximum. Fans at their maximum
+    /// (full blast) are as cool as the Mac can make them, so reading all
+    /// the sensors for them changes nothing.
+    pub fn needs_guard(&self, fans: &[FanInfo]) -> bool {
+        let wanted: Vec<Option<f32>> = self
+            .resolve(fans)
+            .iter()
+            .zip(fans)
+            .map(|(c, f)| match c {
+                Control::Auto => None,
+                Control::Constant(rpm) => Some(rpm.clamp(f.min, f.max)),
+                // Wherever the curve is now, it can go below the maximum.
+                Control::SensorCurve { .. } => Some(f.min),
+            })
+            .collect();
+        controller::held_low(fans, &wanted)
+    }
+
     /// Changes one fan's control, from the fan table. Inside a user preset
     /// that edits the preset; otherwise the current controls (Automatic's,
     /// Full blast's or the custom ones) become the custom set, with the
@@ -398,6 +417,23 @@ mod tests {
             from_c: 40.0,
             to_c: 80.0,
         }
+    }
+
+    #[test]
+    fn only_fans_below_their_maximum_need_the_guard() {
+        let fans = two_fans();
+        let with = |active, custom| FanSettings {
+            active,
+            custom,
+            presets: Vec::new(),
+        };
+        assert!(!with(Active::Automatic, vec![]).needs_guard(&fans));
+        assert!(!with(Active::FullBlast, vec![]).needs_guard(&fans));
+        let at_max = vec![Control::Constant(9000.0), Control::Auto];
+        assert!(!with(Active::Custom, at_max).needs_guard(&fans));
+        let low = vec![Control::Auto, Control::Constant(3000.0)];
+        assert!(with(Active::Custom, low).needs_guard(&fans));
+        assert!(with(Active::Custom, vec![curve("cpu")]).needs_guard(&fans));
     }
 
     #[test]

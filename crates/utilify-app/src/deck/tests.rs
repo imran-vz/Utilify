@@ -3,7 +3,9 @@ use rune::{Env, Mods};
 
 fn deck() -> rune::Runtime<Deck> {
     let mut rt = app(None).headless_runtime(SIZE, Env::new(true, 2.0));
-    rt.update(|d, _| d.set_snapshot(Arc::new(scenes::busy_for_tests())));
+    rt.update(|d, _| {
+        d.set_snapshot(Arc::new(scenes::busy_for_tests()));
+    });
     rt.frame(0.0);
     rt
 }
@@ -112,17 +114,43 @@ fn the_same_snapshot_draws_nothing_again() {
     assert!(drawn > 0);
     // The engine sending the very same readings redraws no picture.
     let same = rt.state.snap.clone();
-    rt.update(move |d, _| d.set_snapshot(same));
+    rt.update_if(move |d, _| d.set_snapshot(same));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.plates.drawn(), drawn);
 
     // A new rate redraws the network's pictures and leaves the rest.
     let mut next = (*rt.state.snap).clone();
     next.rates.down *= 2.0;
-    rt.update(move |d, _| d.set_snapshot(Arc::new(next)));
+    rt.update_if(move |d, _| d.set_snapshot(Arc::new(next)));
     rt.frame(1.0 / 60.0);
     let after = rt.state.plates.drawn();
     assert!(after > drawn && after - drawn <= 3, "{drawn} -> {after}");
+}
+
+#[test]
+fn a_reading_lands_without_the_view_running() {
+    let mut rt = deck();
+    rt.frame(1.0 / 60.0);
+    let drawn = rt.state.plates.drawn();
+    // Speeds and temperatures move, but no number gains a digit.
+    let mut next = (*rt.state.snap).clone();
+    for f in &mut next.fans.fans {
+        f.info.current += 3.0;
+    }
+    for x in &mut next.fans.sensors {
+        x.celsius += 0.3;
+    }
+    let rpm = format!("{:.0} rpm", next.fans.fans[0].info.current);
+    let viewed = rt.update_if(move |d, _| d.set_snapshot(Arc::new(next)));
+    assert!(!viewed, "the view had nothing new to build");
+    rt.frame(1.0 / 60.0);
+    // What moved went straight to the bound text and pictures.
+    assert_eq!(rt.state.texts.get("thermal/tile/rpm0"), rpm);
+    assert!(rt.state.plates.drawn() > drawn);
+    // A number growing a digit changes the layout, so that runs the view.
+    let mut wider = (*rt.state.snap).clone();
+    wider.rates.down = 123_456_789.0;
+    assert!(rt.update_if(move |d, _| d.set_snapshot(Arc::new(wider))));
 }
 
 #[test]
@@ -167,4 +195,247 @@ fn the_zoom_moves_the_instrument_and_then_rests() {
     // Once it has landed nothing is left moving.
     assert!(!rt.animating());
     assert_eq!(rt.next_wake(), None);
+}
+
+/// What the deck costs on the UI thread, fed the way the engine feeds it,
+/// on a snapshot shaped like a real one: a full rate history and 30 days
+/// of storage samples (2,880, where the scenes have 84). Run with
+///
+///   cargo test --release -p utilify-app deck::tests::bench -- --ignored --nocapture
+///
+/// While the deck is open the engine sends two snapshots a second: its
+/// tick (a new rate sample, the totals, the clock) and the fan thread's
+/// reading (fan speeds and every sensor). Each is timed from the update
+/// to the end of the frame that shows it, on each panel. Then:
+///
+/// - zoom: the frame a press lands on, and every frame of the zoom while
+///   both kinds of snapshot keep arriving (the worst one is the hitch);
+/// - still: a frame with nothing new.
+#[test]
+#[ignore]
+fn bench() {
+    use std::time::{Duration, Instant};
+    use utilify_core::disk::DiskUsage;
+    use utilify_core::disk_history::{self, DiskHistory};
+    use utilify_core::history::RatePoint;
+
+    fn realistic() -> Snapshot {
+        let mut s = scenes::busy_for_tests();
+        let now = disk_history::unix_now();
+        let step = disk_history::SAMPLE_EVERY.as_secs();
+        let n = disk_history::RETAIN.as_secs() / step;
+        let mut h = DiskHistory::default();
+        for i in 0..n {
+            let used = 300_000_000_000 + i * 7_000_000 + (i * 7919 % 13) * 50_000_000;
+            h.record(
+                now - (n - i) * step,
+                DiskUsage {
+                    total: 494_000_000_000,
+                    available: 494_000_000_000 - used,
+                },
+            );
+        }
+        s.disk_history = Arc::new(h);
+        s
+    }
+
+    /// A repeatable stand-in for noise, in 0..1.
+    fn wobble(i: u64, k: u64) -> f64 {
+        (i.wrapping_mul(2_654_435_761).wrapping_add(k * 40_503) % 1000) as f64 / 1000.0
+    }
+
+    /// The engine's tick: one more rate sample, a second later.
+    fn net_tick(prev: &Snapshot, i: u64) -> Snapshot {
+        let mut s = prev.clone();
+        s.at += Duration::from_secs(1);
+        let p = RatePoint {
+            down: 2e6 * (1.0 + 3.0 * wobble(i, 1)),
+            up: 3e5 * (1.0 + wobble(i, 2)),
+        };
+        if s.history.len() >= utilify_core::monitor::HISTORY_LEN {
+            s.history.remove(0);
+        }
+        s.history.push(p);
+        s.rates.down = p.down;
+        s.rates.up = p.up;
+        s.totals.0 += p.down as u64;
+        s.totals.1 += p.up as u64;
+        s
+    }
+
+    /// The fan thread's reading: speeds and sensors that moved a little.
+    fn fan_reading(prev: &Snapshot, i: u64) -> Snapshot {
+        let mut s = prev.clone();
+        for (n, f) in s.fans.fans.iter_mut().enumerate() {
+            f.info.current = 1800.0 + 40.0 * wobble(i, 3 + n as u64) as f32;
+        }
+        for (n, x) in s.fans.sensors.iter_mut().enumerate() {
+            x.celsius = 50.0 + 10.0 * wobble(i, 10 + n as u64) as f32;
+        }
+        s.fans.read_at = Some(s.at);
+        s
+    }
+
+    fn us(t: Instant) -> f64 {
+        t.elapsed().as_secs_f64() * 1e6
+    }
+
+    fn stats(name: &str, mut us: Vec<f64>) -> f64 {
+        us.sort_by(f64::total_cmp);
+        let at = |q: f64| us[((us.len() - 1) as f64 * q).round() as usize];
+        let mean = us.iter().sum::<f64>() / us.len() as f64;
+        println!(
+            "{name:<30} p50 {:>8.1} us  p99 {:>8.1} us  max {:>8.1} us  mean {:>8.1} us",
+            at(0.5),
+            at(0.99),
+            at(1.0),
+            mean
+        );
+        mean
+    }
+
+    /// Snapshots that needed the view to run, since the last look.
+    static VIEWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    fn views() -> usize {
+        VIEWS.swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Hand the deck `snap` and draw the frame that shows it. Returns the
+    /// time in the deck's update (the deck's own work, and the view and
+    /// layout when it asked for them) and the whole, update and frame.
+    fn deliver(rt: &mut rune::Runtime<Deck>, snap: &Snapshot) -> (f64, f64) {
+        let snap = Arc::new(snap.clone());
+        let t = Instant::now();
+        rt.update_if(move |d, _| {
+            let ran = d.set_snapshot(snap);
+            VIEWS.fetch_add(ran as usize, std::sync::atomic::Ordering::Relaxed);
+            ran
+        });
+        let update = us(t);
+        rt.frame(1.0 / 60.0);
+        (update, us(t))
+    }
+
+    let mut snap = realistic();
+    println!(
+        "snapshot: {} rate samples, {} storage samples",
+        snap.history.len(),
+        snap.disk_history.samples().len()
+    );
+    let mut rt = app(None).headless_runtime(SIZE, Env::new(true, 2.0));
+    deliver(&mut rt, &snap);
+    let mut i = 0u64;
+
+    // UTILIFY_BENCH_SPIN=<secs>: feed the grid that long, for a sampler.
+    if let Some(secs) = std::env::var("UTILIFY_BENCH_SPIN")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        if let Some(p) = std::env::var("UTILIFY_BENCH_PANEL")
+            .ok()
+            .and_then(|s| s.chars().next())
+            .and_then(Panel::for_digit)
+        {
+            rt.update(move |d, _| d.show(p));
+            for _ in 0..60 {
+                rt.frame(1.0 / 60.0);
+            }
+        }
+        let until = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < until {
+            i += 1;
+            snap = net_tick(&snap, i);
+            deliver(&mut rt, &snap);
+            snap = fan_reading(&snap, i);
+            deliver(&mut rt, &snap);
+        }
+        return;
+    }
+
+    let panels = [
+        Panel::Overview,
+        Panel::Network,
+        Panel::Fans,
+        Panel::Storage,
+        Panel::Awake,
+        Panel::Settings,
+    ];
+    let (mut second, mut update_second) = (0.0, 0.0);
+    for panel in panels {
+        rt.update(move |d, _| d.show(panel));
+        // Let the zoom land.
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let (mut net, mut fan) = (Vec::new(), Vec::new());
+        let (mut net_update, mut fan_update) = (Vec::new(), Vec::new());
+        let (mut net_views, mut fan_views) = (0, 0);
+        views();
+        for _ in 0..300 {
+            i += 1;
+            snap = net_tick(&snap, i);
+            let (update, all) = deliver(&mut rt, &snap);
+            net.push(all);
+            net_update.push(update);
+            net_views += views();
+            snap = fan_reading(&snap, i);
+            let (update, all) = deliver(&mut rt, &snap);
+            fan.push(all);
+            fan_update.push(update);
+            fan_views += views();
+        }
+        second += stats(&format!("tick {}", panel.name()), net);
+        update_second += stats("  of which update", net_update);
+        println!("{:<30} view ran {net_views} of 300", "");
+        second += stats(&format!("fans {}", panel.name()), fan);
+        update_second += stats("  of which update", fan_update);
+        println!("{:<30} view ran {fan_views} of 300", "");
+    }
+    println!(
+        "{:<30} {:>11.1} us",
+        "one open second, all panels",
+        second / panels.len() as f64
+    );
+    println!(
+        "{:<30} {:>11.1} us",
+        "  of which update",
+        update_second / panels.len() as f64
+    );
+
+    let (mut press, mut moving) = (Vec::new(), Vec::new());
+    for _ in 0..20 {
+        for panel in [Panel::Network, Panel::Storage, Panel::Fans, Panel::Overview] {
+            let t = Instant::now();
+            rt.update(move |d, _| d.show(panel));
+            rt.frame(1.0 / 60.0);
+            press.push(us(t));
+            // The zoom takes about 0.3 s, and readings land in the middle
+            // of it.
+            for f in 0..30 {
+                if f == 4 || f == 11 {
+                    i += 1;
+                    snap = if f == 4 {
+                        net_tick(&snap, i)
+                    } else {
+                        fan_reading(&snap, i)
+                    };
+                    moving.push(deliver(&mut rt, &snap).1);
+                    continue;
+                }
+                let t = Instant::now();
+                rt.frame(1.0 / 60.0);
+                moving.push(us(t));
+            }
+        }
+    }
+    stats("zoom: press frame", press);
+    stats("zoom: frames, readings landing", moving);
+
+    let mut still = Vec::new();
+    for _ in 0..500 {
+        let t = Instant::now();
+        rt.frame(1.0 / 60.0);
+        still.push(us(t));
+    }
+    stats("still frame", still);
 }

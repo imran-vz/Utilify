@@ -26,6 +26,15 @@ pub fn inked(cx: u32, cy: u32, level: f32) -> bool {
     level * 64.0 > t + 0.5
 }
 
+/// How many of the 8×8 matrix's values a shade at `level` inks: the cell
+/// at (`cx`, `cy`) is inked when its matrix value is below this, exactly as
+/// [`inked`] decides. Worked out once per shade, it leaves one comparison
+/// per pixel.
+#[inline]
+pub fn cut(level: f32) -> u8 {
+    (level * 64.0 - 0.5).ceil().clamp(0.0, 64.0) as u8
+}
+
 /// An 8-bit coverage image: 0 is empty, 255 is full ink.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Canvas {
@@ -89,14 +98,7 @@ impl Canvas {
     /// A rectangle whose shade varies: `level(px, py)` gets positions
     /// relative to the rectangle's corner, in pixels, and is asked once per
     /// pixel.
-    pub fn shade_with(
-        &mut self,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        level: impl Fn(i32, i32) -> f32,
-    ) {
+    pub fn shade_with(&mut self, x: i32, y: i32, w: i32, h: i32, level: impl Fn(i32, i32) -> f32) {
         let Some((x0, y0, x1, y1)) = self.clip(x, y, w, h) else {
             return;
         };
@@ -153,16 +155,22 @@ impl Canvas {
     /// The canvas as RGBA in one ink colour. `premultiplied` is what Core
     /// Animation wants; straight alpha is what image APIs want.
     pub fn to_rgba(&self, ink: [u8; 3], opacity: u8, premultiplied: bool, out: &mut Vec<u8>) {
-        out.clear();
-        out.reserve(self.a.len() * 4);
-        for &a in &self.a {
-            let a = (a as u32 * opacity as u32 / 255) as u8;
-            if premultiplied {
+        // Every coverage value maps to one pixel: work the 256 out once
+        // and copy, rather than multiply per pixel.
+        let mut lut = [[0u8; 4]; 256];
+        for (v, px) in lut.iter_mut().enumerate() {
+            let a = (v as u32 * opacity as u32 / 255) as u8;
+            *px = if premultiplied {
                 let m = |c: u8| (c as u32 * a as u32 / 255) as u8;
-                out.extend_from_slice(&[m(ink[0]), m(ink[1]), m(ink[2]), a]);
+                [m(ink[0]), m(ink[1]), m(ink[2]), a]
             } else {
-                out.extend_from_slice(&[ink[0], ink[1], ink[2], a]);
-            }
+                [ink[0], ink[1], ink[2], a]
+            };
+        }
+        out.clear();
+        out.resize(self.a.len() * 4, 0);
+        for (px, &a) in out.as_chunks_mut::<4>().0.iter_mut().zip(&self.a) {
+            px.copy_from_slice(&lut[a as usize]);
         }
     }
 }
@@ -170,6 +178,20 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_inks_exactly_what_inked_does() {
+        for i in 0..=1000 {
+            let level = i as f32 / 1000.0 * 1.2 - 0.1;
+            let k = cut(level);
+            for cy in 0..8 {
+                for cx in 0..8 {
+                    let t = BAYER8[(cy * 8 + cx) as usize];
+                    assert_eq!(t < k, inked(cx, cy, level), "level {level}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn shades_ink_the_right_share_of_cells() {

@@ -31,7 +31,7 @@ pub fn blank() -> Snapshot {
         history: Vec::new(),
         totals: (0, 0),
         disk: None,
-        disk_history: DiskHistory::default(),
+        disk_history: Default::default(),
         speed_test: SpeedTest::Idle,
         thermal: Thermal::Nominal,
         awake: None,
@@ -69,7 +69,8 @@ fn traffic() -> Vec<RatePoint> {
             let swell = (t / 37.0).cos() * 0.25 + 0.75;
             RatePoint {
                 down: (0.4e6 + 11.0e6 * burst * swell) * (0.8 + 0.4 * noise(i)),
-                up: (0.15e6 + 1.6e6 * ((t / 13.0).cos() * 0.5 + 0.5)) * (0.7 + 0.6 * noise(i + 999)),
+                up: (0.15e6 + 1.6e6 * ((t / 13.0).cos() * 0.5 + 0.5))
+                    * (0.7 + 0.6 * noise(i + 999)),
             }
         })
         .collect()
@@ -185,7 +186,7 @@ fn busy() -> Snapshot {
         history,
         totals: (48 * GB + 300_000_000, 3 * GB + 120_000_000),
         disk: Some(disk(318)),
-        disk_history: disk_story(318),
+        disk_history: disk_story(318).into(),
         fans: FanSnapshot {
             fans: vec![
                 fan(0, "Left fan", 2_140.0, Control::Auto, None),
@@ -250,7 +251,13 @@ fn manual() -> Snapshot {
         to_c: 85.0,
     };
     s.fans.fans = vec![
-        fan(0, "Left fan", 5_780.0, Control::Constant(5_800.0), Some(5_800.0)),
+        fan(
+            0,
+            "Left fan",
+            5_780.0,
+            Control::Constant(5_800.0),
+            Some(5_800.0),
+        ),
         fan(1, "Right fan", 5_640.0, curve.clone(), Some(5_800.0)),
     ];
     s.fans.sensors[0].celsius = 88.6;
@@ -284,7 +291,9 @@ fn manual() -> Snapshot {
 
 fn holding() -> Snapshot {
     let mut s = busy();
-    let started = s.at.checked_sub(Duration::from_secs(18 * 60)).unwrap_or(s.at);
+    let started =
+        s.at.checked_sub(Duration::from_secs(18 * 60))
+            .unwrap_or(s.at);
     let session = Session::new(
         Mode::For(Duration::from_secs(3_600)),
         Activation::Manual,
@@ -331,7 +340,7 @@ fn alarmed() -> Snapshot {
     let mut s = holding();
     s.rates = NetRates::default();
     s.disk = Some(disk(462));
-    s.disk_history = disk_story(462);
+    s.disk_history = disk_story(462).into();
     s.thermal = Thermal::Serious;
     s.fans.overheat = Some(Overheat {
         sensor: "CPU Performance Core 2".into(),

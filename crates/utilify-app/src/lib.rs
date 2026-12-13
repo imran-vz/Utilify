@@ -242,7 +242,7 @@ pub fn run() {
             let snapshot = Arc::new(model.snapshot());
             shell
                 .handle
-                .update(move |deck, _| deck.set_snapshot(snapshot));
+                .update_if(move |deck, _| deck.set_snapshot(snapshot));
         }
     });
 

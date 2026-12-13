@@ -20,6 +20,14 @@ pub const CONTROL_SUPPORTED: bool = cfg!(all(target_os = "macos", target_arch = 
 /// in a second.
 pub const IDLE_TICK: Duration = Duration::from_secs(4);
 
+// Fans held at their maximum tick this slowly too, and ping the helper on
+// the first tick after PING_INTERVAL: that has to land before it gives up
+// on us and puts the fans back.
+const _: () = assert!(
+    IDLE_TICK.as_secs() + utilify_smc::protocol::PING_INTERVAL.as_secs()
+        < utilify_smc::protocol::IDLE_TIMEOUT.as_secs()
+);
+
 /// What the UI shows, from the latest tick.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FanSnapshot {
@@ -51,14 +59,18 @@ impl FanSnapshot {
     }
 }
 
-/// Which sensors the fan thread reads each tick. A fan following a curve
-/// gets them all regardless: the overheating guard watches every one.
+/// Which sensors the fan thread reads each tick. A fan following a curve,
+/// or held below its maximum, gets them all regardless: the overheating
+/// guard watches every one.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum SensorDemand {
     #[default]
     None,
     /// Just what these sensors need (the menu-bar temperature).
     Only(Vec<String>),
+    /// [`SensorDemand::Only`], read every [`TICK`] rather than every
+    /// [`IDLE_TICK`]: someone is watching those numbers move.
+    Live(Vec<String>),
     /// The whole list (the dashboard or `utilifyctl` shows it).
     All,
 }
@@ -127,10 +139,15 @@ fn run(
     let mut demand = SensorDemand::None;
     loop {
         let reading = smc.as_ref().map(super::read).unwrap_or_default();
-        let all = demand == SensorDemand::All || settings.wants_manual(&reading.fans);
+        // Only fans the guard could make cooler need every sensor, and the
+        // quick tick. Fans held at their maximum have nothing to adjust: the
+        // idle tick still pings the helper well inside its timeout.
+        let all = demand == SensorDemand::All || settings.needs_guard(&reading.fans);
         let sensors = match &demand {
             _ if all => reader.get_or_insert_with(SensorReader::new).read(),
-            SensorDemand::Only(ids) => reader.get_or_insert_with(SensorReader::new).read_only(ids),
+            SensorDemand::Only(ids) | SensorDemand::Live(ids) => {
+                reader.get_or_insert_with(SensorReader::new).read_only(ids)
+            }
             _ => Vec::new(),
         };
         let now = Instant::now();
@@ -147,7 +164,11 @@ fn run(
         };
         on_update(last.clone());
 
-        let tick = if all { TICK } else { IDLE_TICK };
+        let tick = if all || matches!(demand, SensorDemand::Live(_)) {
+            TICK
+        } else {
+            IDLE_TICK
+        };
         match rx.recv_timeout(report.retry_in.unwrap_or(tick)) {
             Ok(Command::Settings(s)) => {
                 settings = s;

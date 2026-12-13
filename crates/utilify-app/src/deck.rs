@@ -12,9 +12,14 @@
 //! grown large.
 //!
 //! What it costs: nothing while closed (no timers, no threads, and the
-//! engine sends no snapshots). While open, a snapshot rebuilds only the
-//! instruments whose own numbers changed ([`rune::memo`] keyed on what each
-//! one shows), and a picture is redrawn only when its content changed.
+//! engine sends no snapshots). While open, most snapshots don't run the
+//! view at all. What moves every second (the network graph, the rates, a
+//! fan's speed, a temperature) is drawn into shared pictures and live text
+//! the elements are bound to, so it shows at the next frame on its own
+//! ([`Deck::set_snapshot`]). The view runs only when the shape of what is
+//! shown changes, and then rebuilds only the instruments whose shape
+//! changed ([`rune::memo`] keyed on digests of what each one shows, worked
+//! out once per snapshot, the slow-moving parts only when they change).
 
 mod awake;
 mod draw;
@@ -30,8 +35,11 @@ mod theme;
 mod thermal;
 
 use crate::engine::{Engine, Model, Snapshot};
-use draw::Plates;
-use rune::{App, AppSpec, Cx, El, Key, KeyEvent, Spring, TextEdit, Tx, el, memo, row, text};
+use draw::{Fx, Plates, Texts};
+use rune::{
+    App, AppSpec, Cx, Effect, El, Key, KeyEvent, Spring, SpringPair, TextEdit, Transition, Tx, el,
+    memo, row, text,
+};
 use std::fmt::{Debug, Write as _};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -58,6 +66,29 @@ const MAIN: [f32; 4] = [
 ];
 /// The zoom: quick, no bounce.
 const ZOOM: Spring = Spring::new(0.26, 0.0);
+
+/// How an instrument's contents change size with the zoom: the old
+/// contents are gone within the first third of the move and the new ones
+/// come in over its second half, so the two never show on top of each
+/// other while the box travels.
+fn swap() -> Transition {
+    let gone = Effect {
+        opacity: 0.0,
+        opacity_window: (0.65, 1.0),
+        ..Effect::IDENTITY
+    };
+    let coming = Effect {
+        opacity: 0.0,
+        opacity_window: (0.5, 1.0),
+        ..Effect::IDENTITY
+    };
+    Transition {
+        insertion: coming,
+        removal: gone,
+        ..Transition::opacity()
+    }
+    .springs(SpringPair::new(ZOOM, Spring::new(0.2, 0.0)))
+}
 /// How long a toast stays up; one with an Undo stays longer.
 const TOAST_FOR: Duration = Duration::from_secs(3);
 const UNDO_FOR: Duration = Duration::from_secs(6);
@@ -268,6 +299,73 @@ impl Ui {
     }
 }
 
+/// Digests of the parts of a snapshot that change now and then: worked out
+/// when they change, not on every snapshot.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Digest {
+    pub settings: u64,
+    /// Disk usage and its stored history.
+    pub disk: u64,
+    pub fan_settings: u64,
+    pub speed_test: u64,
+    /// Power, thermal state, the health checks, problems, login, workbench.
+    pub system: u64,
+}
+
+fn digest(value: &impl Debug) -> u64 {
+    let mut h = Fx::default();
+    hash_debug(&mut h, value);
+    h.finish()
+}
+
+fn system_parts(s: &Snapshot) -> impl Debug + PartialEq + '_ {
+    (
+        s.power,
+        s.thermal,
+        &s.health,
+        s.health_running,
+        &s.problems,
+        s.login,
+        s.workbench_available,
+    )
+}
+
+impl Digest {
+    fn of(s: &Snapshot) -> Digest {
+        Digest {
+            settings: digest(&s.settings),
+            disk: digest(&(&s.disk, &s.disk_history)),
+            fan_settings: digest(&s.fan_settings),
+            speed_test: digest(&s.speed_test),
+            system: digest(&system_parts(s)),
+        }
+    }
+
+    /// Bring the digests from `old` up to `new`. Formatting a part for its
+    /// digest waits for the part to change. The storage history is shared
+    /// between snapshots until a sample lands, so it is rarely compared.
+    fn refresh(&mut self, old: &Snapshot, new: &Snapshot) {
+        if old.settings != new.settings {
+            self.settings = digest(&new.settings);
+        }
+        if old.disk != new.disk
+            || !(Arc::ptr_eq(&old.disk_history, &new.disk_history)
+                || old.disk_history == new.disk_history)
+        {
+            self.disk = digest(&(&new.disk, &new.disk_history));
+        }
+        if old.fan_settings != new.fan_settings {
+            self.fan_settings = digest(&new.fan_settings);
+        }
+        if old.speed_test != new.speed_test {
+            self.speed_test = digest(&new.speed_test);
+        }
+        if system_parts(old) != system_parts(new) {
+            self.system = digest(&system_parts(new));
+        }
+    }
+}
+
 pub struct Deck {
     /// `None` in headless runs, where there's no engine.
     pub engine: Option<Engine>,
@@ -276,17 +374,67 @@ pub struct Deck {
     pub snap: Arc<Snapshot>,
     pub panel: Panel,
     pub(crate) plates: Plates,
+    pub(crate) texts: Texts,
     pub(crate) ui: Ui,
+    pub(crate) digest: Digest,
+    /// [`Deck::shape`] when the view last had to run for a snapshot.
+    shape: u64,
 }
 
 impl Deck {
     fn new(engine: Option<Engine>) -> Deck {
+        let snap = Arc::new(scenes::blank());
         Deck {
             engine,
-            snap: Arc::new(scenes::blank()),
+            digest: Digest::of(&snap),
+            snap,
             panel: Panel::default(),
             plates: Plates::default(),
+            texts: Texts::default(),
             ui: Ui::default(),
+            shape: 0,
+        }
+    }
+
+    /// Each instrument as the deck shows it now: where, and at what size.
+    /// The zoomed one shows twice, the second time in its rail slot.
+    fn shown(&self) -> impl Iterator<Item = (Inst, Size, [f32; 4])> + '_ {
+        let here = Inst::ALL
+            .into_iter()
+            .find(|i| i.panel() == self.panel)
+            .map(|i| (i, Size::Mini, i.slot()));
+        Inst::ALL
+            .into_iter()
+            .map(|i| {
+                let (rect, size) = i.place(self.panel);
+                (i, size, rect)
+            })
+            .chain(here)
+    }
+
+    /// Everything the view builds from, apart from what is drawn live: when
+    /// this is unchanged a snapshot needs no view run.
+    fn shape(&self) -> u64 {
+        let mut h = Fx::default();
+        self.panel.hash(&mut h);
+        for (inst, size, _) in self.shown() {
+            version_core(self, inst, size).hash(&mut h);
+        }
+        chrome_version(self).hash(&mut h);
+        self.ui.hash(&mut h);
+        self.ui.toast.as_ref().map(|t| &t.text).hash(&mut h);
+        h.finish()
+    }
+
+    /// Draw what moves with every reading into the pictures and text the
+    /// shown elements are bound to.
+    fn live(&self) {
+        for (inst, size, [_, _, w, h]) in self.shown() {
+            match inst {
+                Inst::Network => network::live(self, size, w, h),
+                Inst::Thermal => thermal::live(self, size, w, h),
+                Inst::Storage | Inst::Awake => {}
+            }
         }
     }
 
@@ -297,10 +445,20 @@ impl Deck {
             self.ui.storage_hover = None;
             self.ui.reset_until = None;
         }
+        self.want_sensors();
+    }
+
+    /// Every sensor is read only while the zoomed thermal instrument lists
+    /// them; the rest of the deck shows one temperature.
+    fn want_sensors(&self) {
+        if let Some(engine) = &self.engine {
+            engine.show_sensor_list(self.panel == Panel::Fans);
+        }
     }
 
     /// The deck is about to appear.
     pub fn opened(&mut self) {
+        self.want_sensors();
         // Not in headless runs: these ask the system.
         if self.engine.is_some() {
             crate::system::login::refresh();
@@ -310,8 +468,15 @@ impl Deck {
     }
 
     /// A fresh snapshot from the engine (only sent while the deck is open).
-    pub fn set_snapshot(&mut self, snapshot: Arc<Snapshot>) {
-        self.snap = snapshot;
+    /// Draws what moves straight into the bound pictures and text, and
+    /// returns whether the view has to run as well: only when the shape of
+    /// what is shown changed (a link came up, a number grew a digit).
+    pub fn set_snapshot(&mut self, snapshot: Arc<Snapshot>) -> bool {
+        let old = std::mem::replace(&mut self.snap, snapshot);
+        self.digest.refresh(&old, &self.snap);
+        self.live();
+        let shape = self.shape();
+        std::mem::replace(&mut self.shape, shape) != shape
     }
 
     /// Change the model on the engine thread; the snapshot that results
@@ -355,20 +520,36 @@ pub(crate) fn hash_debug(h: &mut impl Hasher, value: &impl Debug) {
     let _ = write!(HashWriter(h), "{value:?}|");
 }
 
-/// What one instrument's picture of itself depends on.
-fn version(d: &Deck, inst: Inst, size: Size, k: &Ink) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    (inst, size, k.dark).hash(&mut h);
-    hash_debug(&mut h, &d.snap.settings);
+/// What one instrument's elements depend on at one size, leaving out what
+/// it draws live ([`Deck::live`]).
+fn version_core(d: &Deck, inst: Inst, size: Size) -> u64 {
+    let mut h = Fx::default();
+    (inst, size, d.digest.settings).hash(&mut h);
     match inst {
-        Inst::Network => network::version(d, &mut h),
-        Inst::Thermal => thermal::version(d, &mut h),
+        Inst::Network => network::version(d, size, &mut h),
+        Inst::Thermal => thermal::version(d, size, &mut h),
         Inst::Storage => storage::version(d, &mut h),
         Inst::Awake => awake::version(d, &mut h),
     }
     if size == Size::Full {
         d.ui.hash(&mut h);
     }
+    h.finish()
+}
+
+fn version(d: &Deck, inst: Inst, size: Size, k: &Ink) -> u64 {
+    let mut h = Fx::default();
+    (version_core(d, inst, size), k.dark).hash(&mut h);
+    h.finish()
+}
+
+/// What the system line, the rail's system slot and the system panel
+/// depend on.
+fn chrome_version(d: &Deck) -> u64 {
+    let mut h = Fx::default();
+    (d.digest.settings, d.digest.system, d.panel).hash(&mut h);
+    system::checked_when(d).hash(&mut h);
+    d.ui.reset_until.is_some().hash(&mut h);
     h.finish()
 }
 
@@ -402,12 +583,13 @@ fn view(d: &Deck, cx: &mut Cx<Deck>) -> El {
         }
         root = root.child(module);
     }
+    let chrome = (chrome_version(d), k.dark);
     if d.panel == Panel::Overview {
-        root = root.child(system::line(d, &k));
+        root = root.child(memo("system-line", chrome, || system::line(d, &k)));
     } else {
         root = root
             .child(rail_home(&k))
-            .child(system::rail(d, &k));
+            .child(memo("rail/system", chrome, || system::rail(d, &k)));
         // The zoomed instrument's slot in the rail, so the rail keeps its
         // shape and says where you are.
         if let Some(inst) = Inst::ALL.into_iter().find(|i| i.panel() == d.panel) {
@@ -425,7 +607,7 @@ fn view(d: &Deck, cx: &mut Cx<Deck>) -> El {
         }
     }
     if d.panel == Panel::Settings {
-        root = root.child(system::panel(d, &k));
+        root = root.child(memo("system", chrome, || system::panel(d, &k)));
     }
     if let Some(t) = &d.ui.toast {
         root = root.child(toast(&k, t));
@@ -448,6 +630,7 @@ fn body(d: &Deck, k: &Ink, inst: Inst, size: Size, w: f32, h: f32) -> El {
             el().key(format!("{}/{size:?}", inst.key()))
                 .absolute(0.0, 0.0)
                 .size(w, h)
+                .transition(swap())
                 .child(body)
         },
     )

@@ -9,14 +9,80 @@
 //!
 //! [`Plates`] keeps one image per picture and redraws it only when what it
 //! shows changed, which is what keeps a tick cheap: most ticks redraw the
-//! network graph and nothing else.
+//! network graph and nothing else. A picture is a shared [`Pixels`], so a
+//! new one shows without the view running again ([`Plates::paint`]); the
+//! same goes for the words a tick changes ([`Texts`]).
 
-use rune::{Color, El, ImageFilter, Pixels, el};
+use rune::{Color, El, ImageFilter, LiveText, Pixels, el};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use utilify_core::dither::Canvas;
+use utilify_core::dither::{self, Canvas};
 use utilify_core::history::RatePoint;
+
+/// A small, fast hasher for change detection: the deck hashes what it
+/// shows on every snapshot, and SipHash's resistance to chosen inputs buys
+/// nothing there.
+#[derive(Default)]
+pub struct Fx(u64);
+
+impl Fx {
+    #[inline]
+    fn add(&mut self, word: u64) {
+        let h = (self.0 ^ word).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = h ^ (h >> 29);
+    }
+}
+
+impl Hasher for Fx {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for c in chunks {
+            self.add(u64::from_le_bytes(*c));
+        }
+        let mut last = [0u8; 8];
+        last[..rest.len()].copy_from_slice(rest);
+        // The length keeps "ab" + "" apart from "a" + "b".
+        self.add(u64::from_le_bytes(last) ^ ((bytes.len() as u64) << 56));
+    }
+
+    fn write_u8(&mut self, i: u8) {
+        self.add(i as u64);
+    }
+
+    fn write_u32(&mut self, i: u32) {
+        self.add(i as u64);
+    }
+
+    fn write_u64(&mut self, i: u64) {
+        self.add(i);
+    }
+
+    fn write_usize(&mut self, i: usize) {
+        self.add(i as u64);
+    }
+
+    fn write_i32(&mut self, i: i32) {
+        self.add(i as u32 as u64);
+    }
+
+    fn write_i64(&mut self, i: i64) {
+        self.add(i as u64);
+    }
+}
+
+/// Rate samples by their bits, for a key: cheaper than any formatting.
+pub fn hash_points(h: &mut impl Hasher, points: &[RatePoint]) {
+    h.write_usize(points.len());
+    for p in points {
+        h.write_u64(p.down.to_bits());
+        h.write_u64(p.up.to_bits());
+    }
+}
 
 /// Below this peak a rate graph stays low, so idle chatter doesn't fill it
 /// (the menu-bar strip uses the same floor).
@@ -25,6 +91,9 @@ pub const MIN_PEAK: f64 = utilify_core::strip::MIN_PEAK;
 struct Entry {
     hash: u64,
     pixels: Pixels,
+    /// The buffer the picture before this one was in, to draw the next
+    /// one into.
+    spare: Vec<u8>,
 }
 
 /// The deck's pictures, by name.
@@ -51,7 +120,27 @@ impl Plates {
         draw: impl FnOnce(&mut Canvas),
     ) -> El {
         let (w, h) = (w.max(1), h.max(1));
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let pixels = self.paint(id, w, h, key, draw);
+        el().size(w as f32 * cell, h as f32 * cell)
+            .pixels(&pixels)
+            .image_filter(ImageFilter::Nearest)
+            .pixels_tint(tint)
+            .a11y_hidden()
+    }
+
+    /// Bring the picture called `id` up to date without making an element:
+    /// an element already showing it shows the new one at the next frame,
+    /// with no view run. Returns its pixels.
+    pub fn paint(
+        &self,
+        id: &str,
+        w: i32,
+        h: i32,
+        key: impl Hash,
+        draw: impl FnOnce(&mut Canvas),
+    ) -> Pixels {
+        let (w, h) = (w.max(1), h.max(1));
+        let mut hasher = Fx::default();
         (w, h).hash(&mut hasher);
         key.hash(&mut hasher);
         let hash = hasher.finish();
@@ -62,23 +151,44 @@ impl Plates {
                 // Never equal to a real hash's first draw by accident.
                 hash: !hash,
                 pixels: Pixels::new(),
+                spare: Vec::new(),
             }),
         };
         if entry.hash != hash {
             let mut canvas = self.scratch.borrow_mut();
             canvas.reset(w as u32, h as u32, 1);
             draw(&mut canvas);
-            let mut rgba = Vec::new();
+            let mut rgba = std::mem::take(&mut entry.spare);
             canvas.to_rgba([255, 255, 255], 255, false, &mut rgba);
-            entry.pixels.set(w as u32, h as u32, rgba);
+            entry.spare = entry.pixels.replace(w as u32, h as u32, rgba);
             entry.hash = hash;
             self.drawn.set(self.drawn.get() + 1);
         }
+        entry.pixels.clone()
+    }
+
+    /// An element showing the picture called `id` (drawn with
+    /// [`Plates::paint`]), `w` by `h` texels of `cell` points.
+    pub fn show(&self, id: &str, cell: f32, w: i32, h: i32, tint: Color) -> El {
+        let (w, h) = (w.max(1), h.max(1));
+        let pixels = self
+            .map
+            .borrow()
+            .get(id)
+            .map_or_else(Pixels::new, |e| e.pixels.clone());
         el().size(w as f32 * cell, h as f32 * cell)
-            .pixels(&entry.pixels)
+            .pixels(&pixels)
             .image_filter(ImageFilter::Nearest)
             .pixels_tint(tint)
             .a11y_hidden()
+    }
+
+    /// [`Plates::paint`] for [`Plates::text`].
+    pub fn paint_text(&self, id: &str, text: &str) {
+        let w = text_width(text).max(1);
+        self.paint(id, w, GLYPH_H, text, |c| {
+            put_text(c, 0, 0, text, 1);
+        });
     }
 
     /// Text in the pixel face, a glyph pixel `cell` points wide.
@@ -103,6 +213,51 @@ impl Plates {
 }
 
 pub const GLYPH_H: i32 = 7;
+
+/// Words that change with the readings, by name: an element bound to one
+/// ([`Texts::bind`]) shows each new value at the next frame without the
+/// view running again, re-measured in place if its width changed.
+#[derive(Default)]
+pub struct Texts {
+    map: RefCell<HashMap<String, LiveText>>,
+}
+
+impl Texts {
+    /// Show `value` wherever `id` is bound.
+    pub fn set(&self, id: &str, value: &str) -> LiveText {
+        let mut map = self.map.borrow_mut();
+        match map.get(id) {
+            Some(t) => {
+                t.set_instant(value);
+                t.clone()
+            }
+            None => {
+                let t = LiveText::new(value);
+                map.insert(id.to_string(), t.clone());
+                t
+            }
+        }
+    }
+
+    /// What `id` shows now (empty if it was never set).
+    pub fn get(&self, id: &str) -> String {
+        self.map
+            .borrow()
+            .get(id)
+            .map_or_else(String::new, |t| t.get().to_string())
+    }
+
+    /// `el`, a text element showing `value`, bound to `id`.
+    pub fn bind(&self, id: &str, value: &str, el: El) -> El {
+        el.live_text_reflow(&self.set(id, value))
+    }
+
+    /// [`Texts::bind`] for text that keeps its box (truncated, or sized by
+    /// its parent).
+    pub fn bind_fixed(&self, id: &str, value: &str, el: El) -> El {
+        el.live_text(&self.set(id, value))
+    }
+}
 
 /// The deck's pixel face, the menu-bar strip's grown a full alphabet:
 /// 7 rows per glyph, most significant bit leftmost, in the low `width`
@@ -234,43 +389,130 @@ pub fn window(points: &[RatePoint], w: i32, col: i32) -> &[RatePoint] {
     &points[points.len().saturating_sub(n)..]
 }
 
+/// The row the network graph's baseline sits on, `split` of the way down
+/// a graph `h` texels tall.
+pub fn graph_base(h: i32, split: f32) -> i32 {
+    ((h as f32 * split).round() as i32).clamp(1, (h - 2).max(1))
+}
+
+/// Which half of the network graph a picture holds, so each can wear its
+/// own colour: download with the top rail and the baseline, upload with
+/// the bottom rail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Half {
+    Down,
+    Up,
+}
+
+impl Half {
+    /// The rows of a graph `h` tall this half covers: (first, count).
+    pub fn rows(self, h: i32, split: f32) -> (i32, i32) {
+        let base = graph_base(h, split);
+        match self {
+            Half::Down => (0, base + 1),
+            Half::Up => (base + 1, h - base - 1),
+        }
+    }
+}
+
 /// The network graph: download rises from a baseline, upload hangs under
 /// it, each scaled to its own peak. `split` is the share of the height
 /// download gets. The newest sample sits at the right edge; a graph still
-/// filling up shows a dotted baseline where it has nothing yet.
-pub fn rate_graph(c: &mut Canvas, w: i32, h: i32, points: &[RatePoint], col: i32, split: f32) {
+/// filling up shows a dotted baseline where it has nothing yet. Draws the
+/// rows of `half` (see [`Half::rows`]) into a canvas that tall.
+pub fn rate_graph(
+    c: &mut Canvas,
+    w: i32,
+    h: i32,
+    points: &[RatePoint],
+    col: i32,
+    split: f32,
+    half: Half,
+) {
     let col = col.max(1);
     let pts = window(points, w, col);
     let (down_peak, up_peak) = peaks(pts);
-    let base = ((h as f32 * split).round() as i32).clamp(1, h - 2);
+    let base = graph_base(h, split);
     let (rise, drop) = (base, h - base - 1);
-    // The two peaks, as dotted rails.
-    for x in (0..w).step_by(4) {
-        c.fill(x, 0, 1, 1);
-        c.fill(x, h - 1, 1, 1);
-    }
     let x0 = w - pts.len() as i32 * col;
-    for x in (0..x0).step_by(2) {
-        c.fill(x, base, 1, 1);
-    }
-    c.fill(x0, base, w - x0, 1);
-    for (i, p) in pts.iter().enumerate() {
-        let x = x0 + i as i32 * col;
-        let up_h = ((p.down / down_peak).clamp(0.0, 1.0) * rise as f64).round() as i32;
-        if up_h > 0 {
-            let top = base - up_h;
-            // Densest under the line, thinning towards the baseline.
-            c.shade_with(x, top, col, up_h, |_, py| {
-                (0.82 - 0.95 * py as f32 / rise as f32).max(0.16)
-            });
-            c.fill(x, top, col, 1);
+    let (span, peak) = match half {
+        Half::Down => (rise, down_peak),
+        Half::Up => (drop, up_peak),
+    };
+    // Each bar's height, and the shade of each of its rows counted from
+    // the end that carries the line: densest there, thinning away from it.
+    let bars: Vec<i32> = pts
+        .iter()
+        .map(|p| {
+            let v = match half {
+                Half::Down => p.down,
+                Half::Up => p.up,
+            };
+            ((v / peak).clamp(0.0, 1.0) * span as f64).round() as i32
+        })
+        .collect();
+    let cuts: Vec<u8> = (0..span)
+        .map(|d| {
+            let t = d as f32 / span as f32;
+            dither::cut(match half {
+                Half::Down => (0.82 - 0.95 * t).max(0.16),
+                Half::Up => (0.5 - 0.6 * t).max(0.12),
+            })
+        })
+        .collect();
+    match half {
+        Half::Down => {
+            for x in (0..w).step_by(4) {
+                c.fill(x, 0, 1, 1);
+            }
+            for x in (0..x0).step_by(2) {
+                c.fill(x, base, 1, 1);
+            }
+            c.fill(x0, base, w - x0, 1);
         }
-        let down_h = ((p.up / up_peak).clamp(0.0, 1.0) * drop as f64).round() as i32;
-        if down_h > 0 {
-            c.shade_with(x, base + 1, col, down_h, |_, py| {
-                (0.5 - 0.6 * (down_h - 1 - py) as f32 / drop as f32).max(0.12)
-            });
-            c.fill(x, base + down_h, col, 1);
+        Half::Up => {
+            for x in (0..w).step_by(4) {
+                c.fill(x, drop - 1, 1, 1);
+            }
+        }
+    }
+    // The bars, each down its own columns: download's from the line at its
+    // top to the baseline, upload's from the canvas's top to the line at
+    // its foot.
+    let stride = c.width as usize;
+    let cell = c.cell as usize;
+    let right = w.min(c.width as i32);
+    let height = c.height as i32;
+    // The dither matrix's column for each x and row for each y, looked up
+    // rather than divided out per pixel.
+    let mx: Vec<usize> = (0..stride).map(|x| (x / cell) & 7).collect();
+    let my: Vec<usize> = (0..height as usize).map(|y| ((y / cell) & 7) * 8).collect();
+    for (i, &bar) in bars.iter().enumerate() {
+        let left = (x0 + i as i32 * col).max(0) as usize;
+        let end = (x0 + (i as i32 + 1) * col).min(right);
+        if bar == 0 || left as i32 >= end {
+            continue;
+        }
+        let end = end as usize;
+        let (first, last) = match half {
+            Half::Down => (base - bar, base),
+            Half::Up => (0, bar),
+        };
+        for r in first.max(0)..last.min(height) {
+            let from_line = match half {
+                Half::Down => r - first,
+                Half::Up => bar - 1 - r,
+            };
+            let k = if from_line == 0 {
+                65
+            } else {
+                cuts[from_line as usize]
+            };
+            let bayer = &dither::BAYER8[my[r as usize]..][..8];
+            let at = r as usize * stride;
+            for (v, &m) in c.a[at + left..at + end].iter_mut().zip(&mx[left..end]) {
+                *v = if bayer[m] < k { 255 } else { 0 };
+            }
         }
     }
 }
@@ -398,7 +640,13 @@ pub fn switch_labelled(c: &mut Canvas, w: i32, h: i32, on: bool, label: &str) {
     let room_x = if on { 3 } else { knob_x + knob_w + 1 };
     let room_w = w - 6 - knob_w - 1;
     let (tx, ty) = (room_x + (room_w - tw) / 2, (h - th) / 2);
-    c.set(tx - 2 * scale, ty - 2 * scale, tw + 4 * scale, th + 4 * scale, 0);
+    c.set(
+        tx - 2 * scale,
+        ty - 2 * scale,
+        tw + 4 * scale,
+        th + 4 * scale,
+        0,
+    );
     put_text(c, tx, ty, label, scale);
 }
 
@@ -510,7 +758,10 @@ mod tests {
         let mut c = Canvas::new(40, 7, 1);
         let end = put_text(&mut c, 0, 0, "1.5", 1);
         assert_eq!(end, text_width("1.5"));
-        assert!(c.a.chunks(40).all(|row| row[end as usize..].iter().all(|&v| v == 0)));
+        assert!(
+            c.a.chunks(40)
+                .all(|row| row[end as usize..].iter().all(|&v| v == 0))
+        );
         // Twice the scale, four times the ink.
         let mut one = Canvas::new(40, 14, 1);
         put_text(&mut one, 0, 0, "8", 1);
@@ -530,18 +781,116 @@ mod tests {
         assert_eq!(ink(&full), 40);
     }
 
+    /// The graph as it was drawn before it was drawn a row at a time.
+    fn rate_graph_reference(
+        c: &mut Canvas,
+        w: i32,
+        h: i32,
+        points: &[RatePoint],
+        col: i32,
+        split: f32,
+        half: Half,
+    ) {
+        let col = col.max(1);
+        let pts = window(points, w, col);
+        let (down_peak, up_peak) = peaks(pts);
+        let base = graph_base(h, split);
+        let (rise, drop) = (base, h - base - 1);
+        let dy = -half.rows(h, split).0;
+        let x0 = w - pts.len() as i32 * col;
+        match half {
+            Half::Down => {
+                for x in (0..w).step_by(4) {
+                    c.fill(x, 0, 1, 1);
+                }
+                for x in (0..x0).step_by(2) {
+                    c.fill(x, base, 1, 1);
+                }
+                c.fill(x0, base, w - x0, 1);
+                for (i, p) in pts.iter().enumerate() {
+                    let x = x0 + i as i32 * col;
+                    let bar = ((p.down / down_peak).clamp(0.0, 1.0) * rise as f64).round() as i32;
+                    if bar > 0 {
+                        let top = base - bar;
+                        // Densest under the line, thinning towards the baseline.
+                        c.shade_with(x, top, col, bar, |_, py| {
+                            (0.82 - 0.95 * py as f32 / rise as f32).max(0.16)
+                        });
+                        c.fill(x, top, col, 1);
+                    }
+                }
+            }
+            Half::Up => {
+                for x in (0..w).step_by(4) {
+                    c.fill(x, h - 1 + dy, 1, 1);
+                }
+                for (i, p) in pts.iter().enumerate() {
+                    let x = x0 + i as i32 * col;
+                    let bar = ((p.up / up_peak).clamp(0.0, 1.0) * drop as f64).round() as i32;
+                    if bar > 0 {
+                        c.shade_with(x, base + 1 + dy, col, bar, |_, py| {
+                            (0.5 - 0.6 * (bar - 1 - py) as f32 / drop as f32).max(0.12)
+                        });
+                        c.fill(x, base + bar + dy, col, 1);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rate_graph_draws_what_it_drew_a_bar_at_a_time() {
+        let mut seed = 7u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / (1u64 << 31) as f64
+        };
+        for (w, h, n, col) in [
+            (60, 30, 10, 2),
+            (133, 88, 150, 1),
+            (101, 41, 150, 2),
+            (9, 5, 3, 3),
+            (40, 3, 50, 1),
+        ] {
+            let pts: Vec<RatePoint> = (0..n)
+                .map(|_| RatePoint {
+                    down: next() * 4e6,
+                    up: next() * 5e5,
+                })
+                .collect();
+            for split in [0.5, 0.7] {
+                for half in [Half::Down, Half::Up] {
+                    let (_, rows) = half.rows(h, split);
+                    let mut a = Canvas::new(w as u32, rows as u32, 1);
+                    let mut b = a.clone();
+                    rate_graph(&mut a, w, h, &pts, col, split, half);
+                    rate_graph_reference(&mut b, w, h, &pts, col, split, half);
+                    assert_eq!(a, b, "{w}x{h} col {col} split {split} {half:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn rate_graph_fills_from_the_right() {
-        let pts = vec![
-            RatePoint {
-                down: 1e6,
-                up: 2e5,
-            };
-            10
-        ];
-        let mut c = Canvas::new(60, 30, 1);
-        rate_graph(&mut c, 60, 30, &pts, 2, 0.7);
-        let column = |x: usize| (0..30).filter(|y| c.a[y * 60 + x] == 255).count();
+        let pts = vec![RatePoint { down: 1e6, up: 2e5 }; 10];
+        let (_, down_h) = Half::Down.rows(30, 0.7);
+        let (up_at, up_h) = Half::Up.rows(30, 0.7);
+        assert_eq!((down_h, up_at + up_h), (up_at, 30));
+        let mut down = Canvas::new(60, down_h as u32, 1);
+        rate_graph(&mut down, 60, 30, &pts, 2, 0.7, Half::Down);
+        let mut up = Canvas::new(60, up_h as u32, 1);
+        rate_graph(&mut up, 60, 30, &pts, 2, 0.7, Half::Up);
+        let column = |x: usize| {
+            (0..down_h as usize)
+                .filter(|y| down.a[y * 60 + x] == 255)
+                .count()
+                + (0..up_h as usize)
+                    .filter(|y| up.a[y * 60 + x] == 255)
+                    .count()
+        };
         // Sampled columns carry the area; unsampled ones only rails and dots.
         assert!(column(59) > 8);
         assert!(column(10) <= 3);

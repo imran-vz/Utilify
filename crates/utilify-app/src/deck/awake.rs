@@ -14,7 +14,10 @@ use utilify_core::format;
 
 pub(super) fn version(d: &Deck, h: &mut impl Hasher) {
     let s = &d.snap;
-    hash_debug(h, &s.awake.as_ref().map(|a| (a.mode, a.activation, &a.subject)));
+    hash_debug(
+        h,
+        &s.awake.as_ref().map(|a| (a.mode, a.activation, &a.subject)),
+    );
     s.awake_status.hash(h);
     started_ago(d).hash(h);
     (s.awake_total.as_secs() / 60).hash(h);
@@ -73,7 +76,7 @@ fn switch(d: &Deck, k: &Ink, key: &str, tw: i32, th: i32) -> El {
             tw,
             th,
             on,
-            if on { k.accent } else { k.ink },
+            if on { k.awake } else { k.ink },
             |c| draw::switch(c, tw, th, on),
         )
         .key(key)
@@ -152,14 +155,21 @@ fn mini(d: &Deck, k: &Ink, w: f32) -> El {
     col()
         .padding(8.0)
         .gap(7.0)
-        .child(kit::tag(d, k, Inst::Awake.digit(), rail_name(Inst::Awake), 1.0, false))
+        .child(kit::tag(
+            d,
+            k,
+            Inst::Awake.digit(),
+            rail_name(Inst::Awake),
+            1.0,
+            false,
+        ))
         .child(d.plates.plate(
             "awake/mini/switch",
             2.0,
             tw,
             15,
             on,
-            if on { k.accent } else { k.dim },
+            if on { k.awake } else { k.dim },
             |c| draw::switch(c, tw, 15, on),
         ))
         .child(
@@ -187,7 +197,15 @@ fn length(mins: u32) -> String {
 
 /// One way to start a session: what it is, any value it takes, and Start,
 /// or Stop while it is the one running.
-fn way(k: &Ink, key: &str, title: &str, detail: &str, value: Option<El>, running: bool, go: Option<Act>) -> El {
+fn way(
+    k: &Ink,
+    key: &str,
+    title: &str,
+    detail: &str,
+    value: Option<El>,
+    running: bool,
+    go: Option<Act>,
+) -> El {
     let button = if running {
         kit::button_accent(k, &format!("{key}-stop"), "Stop", stop())
     } else {
@@ -209,13 +227,11 @@ fn ways(d: &Deck, k: &Ink, w: f32) -> El {
     let s = &d.snap;
     let running = s.awake.as_ref().map(|a| a.mode);
     let mins = d.ui.for_mins.unwrap_or(FOR_DEFAULT);
-    let until = d
-        .ui
-        .until
-        .unwrap_or_else(|| logic::default_until(awake::local_secs_of_day()));
-    let for_step = |up| {
-        logic::for_step(mins, up).map(|v| kit::act(move |d, _| d.ui.for_mins = Some(v)))
-    };
+    let until =
+        d.ui.until
+            .unwrap_or_else(|| logic::default_until(awake::local_secs_of_day()));
+    let for_step =
+        |up| logic::for_step(mins, up).map(|v| kit::act(move |d, _| d.ui.for_mins = Some(v)));
     let until_step = |up| {
         let v = logic::until_step(until, up);
         Some(kit::act(move |d, _| d.ui.until = Some(v)))
@@ -223,9 +239,7 @@ fn ways(d: &Deck, k: &Ink, w: f32) -> El {
     let app = d.ui.apps.get(d.ui.app);
     let n = d.ui.apps.len();
     let app_step = |up| {
-        (n > 1).then(|| {
-            kit::act(move |d, _| d.ui.app = logic::wrap(d.ui.app, d.ui.apps.len(), up))
-        })
+        (n > 1).then(|| kit::act(move |d, _| d.ui.app = logic::wrap(d.ui.app, d.ui.apps.len(), up)))
     };
     let following = s
         .awake
@@ -260,7 +274,10 @@ fn ways(d: &Deck, k: &Ink, w: f32) -> El {
                 for_step(true),
             )),
             matches!(running, Some(Mode::For(_))),
-            Some(start(Mode::For(Duration::from_secs(mins as u64 * 60)), None)),
+            Some(start(
+                Mode::For(Duration::from_secs(mins as u64 * 60)),
+                None,
+            )),
         ))
         .child(way(
             k,
@@ -465,8 +482,11 @@ fn options(d: &Deck, k: &Ink, w: f32) -> El {
                     &format!("{low}%"),
                     96.0,
                     false,
-                    (low_on && low > 15)
-                        .then(|| kit::set(|s| s.low_battery_pct = s.low_battery_pct.saturating_sub(5).max(15))),
+                    (low_on && low > 15).then(|| {
+                        kit::set(|s| {
+                            s.low_battery_pct = s.low_battery_pct.saturating_sub(5).max(15)
+                        })
+                    }),
                     (low_on && low < 50)
                         .then(|| kit::set(|s| s.low_battery_pct = (s.low_battery_pct + 5).min(50))),
                 ),

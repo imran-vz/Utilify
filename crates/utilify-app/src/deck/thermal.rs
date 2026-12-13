@@ -22,10 +22,13 @@ const STALE_AFTER: u64 = 8;
 /// Sensors at or above this show in the accent.
 const HOT_C: f32 = 90.0;
 
-pub(super) fn version(d: &Deck, h: &mut impl Hasher) {
+/// What the elements depend on. The readings themselves (the temperature's
+/// digits, the gauges, the fans' speeds, each sensor) are drawn live
+/// ([`live`]), so only their shape counts here: how wide the digits are,
+/// and whether a temperature is hot enough to change color.
+pub(super) fn version(d: &Deck, size: Size, h: &mut impl Hasher) {
     let s = &d.snap;
-    hash_debug(h, &s.fans.fans);
-    hash_debug(h, &s.fans.sensors);
+    (d.digest.fan_settings, d.digest.system).hash(h);
     hash_debug(
         h,
         &(
@@ -36,12 +39,157 @@ pub(super) fn version(d: &Deck, h: &mut impl Hasher) {
             s.fans.taking_over,
         ),
     );
-    hash_debug(h, &s.fan_settings);
-    hash_debug(h, &(s.power, s.thermal));
     freshness(d).hash(h);
+    s.fans.read_at.is_some().hash(h);
+    for f in &s.fans.fans {
+        (&f.name, f.target.is_some(), f.info.manual).hash(h);
+    }
+    match size {
+        Size::Tile | Size::Mini => {
+            let temp = headline(s);
+            temp.as_ref().map(|(name, c)| (name, *c >= HOT_C)).hash(h);
+            draw::text_width(&reading(&temp)).hash(h);
+            trouble(s).hash(h);
+            s.fans.fastest_rpm().is_some().hash(h);
+        }
+        Size::Full => {
+            for f in &s.fans.fans {
+                hash_debug(h, &(&f.control, &f.issue));
+                draw::text_width(&fan_rpm(f)).hash(h);
+            }
+            for x in &s.fans.sensors {
+                (&x.id, &x.name, x.group, x.celsius >= HOT_C).hash(h);
+            }
+        }
+    }
+}
+
+/// `61°`, or `--°` before the first reading.
+fn reading(temp: &Option<(String, f32)>) -> String {
+    match temp {
+        Some((_, c)) => format!("{c:.0}°"),
+        None => "--°".to_string(),
+    }
+}
+
+/// The rail's fan line.
+fn mini_rpm(s: &Snapshot) -> String {
+    match s.fans.fastest_rpm() {
+        Some(r) => format!("{r:.0} rpm"),
+        None if s.fans.read_at.is_some() => "no fans".into(),
+        None => "reading".into(),
+    }
+}
+
+/// A fan's speed as its digits show it, zoomed.
+fn fan_rpm(f: &FanStatus) -> String {
+    format!("{:.0}", f.info.current)
+}
+
+/// The line under a fan's gauge: its range, and what holds it.
+fn fan_caption(f: &FanStatus) -> String {
+    let info = f.info;
+    let mut caption = format!("{:.0} to {:.0} rpm", info.min, info.max);
+    if let Some(t) = f.target {
+        caption.push_str(&format!(" · target {t:.0}"));
+    } else if info.manual {
+        caption.push_str(" · held by another app");
+    }
+    caption
+}
+
+/// What a sensor curve follows reads now.
+fn curve_now(list: &[Sensor], sensor_id: &str) -> String {
+    sensors::find(list, sensor_id).map_or("sensor not found".to_string(), |s| {
+        format!("now {:.1}°C", s.celsius)
+    })
+}
+
+/// The zoomed header's line: how many fans and what drives them. The
+/// temperature is in the rail beside it.
+fn full_about(s: &Snapshot) -> String {
+    let f = &s.fans;
+    let count = match f.fans.len() {
+        0 if f.read_at.is_some() => "no fans".to_string(),
+        0 => "reading".to_string(),
+        1 => "1 fan".to_string(),
+        n => format!("{n} fans"),
+    };
+    format!("{count} · {}", s.fan_settings.active.label())
+}
+
+/// Fan card and sensor list widths, zoomed `w` wide.
+fn full_columns(w: f32) -> (f32, f32) {
+    (296.0, w - 32.0 - 296.0 - 17.0 - 8.0)
+}
+
+fn sensor_bar_paint(d: &Deck, x: &Sensor) {
+    let on = (logic::temp_level(x.celsius) * 20.0).round() as i32;
+    d.plates
+        .paint(&format!("thermal/sensor/{}", x.id), 20, 2, on, |c| {
+            draw::level_bar(c, 0, 0, 20, 2, on as f32 / 20.0)
+        });
+}
+
+/// Draw what moves with every fan reading at `size`, `w` points wide.
+pub(super) fn live(d: &Deck, size: Size, w: f32, _h: f32) {
+    let s = &d.snap;
+    let temp = headline(s);
+    let celsius = temp.as_ref().map_or(0.0, |(_, c)| *c);
+    match size {
+        Size::Tile => {
+            let tw = ((w - 24.0) / 2.0) as i32;
+            d.plates.paint_text("thermal/tile/temp", &reading(&temp));
+            temp_gauge_paint(d, "thermal/tile/gauge", celsius, tw, 4);
+            for (i, f) in s.fans.fans.iter().take(2).enumerate() {
+                d.texts.set(
+                    &format!("thermal/tile/rpm{i}"),
+                    &format!("{:.0} rpm", f.info.current),
+                );
+                fan_gauge_paint(d, &format!("thermal/tile/fan{i}"), f, tw, 3);
+            }
+        }
+        Size::Mini => {
+            let tw = ((w - 16.0) / 2.0) as i32;
+            d.plates.paint_text("thermal/mini/temp", &reading(&temp));
+            temp_gauge_paint(d, "thermal/mini/gauge", celsius, tw, 3);
+            d.texts.set("thermal/mini/rpm", &mini_rpm(s));
+        }
+        Size::Full => {
+            let (left_w, _) = full_columns(w);
+            for f in &s.fans.fans {
+                let i = f.info.index;
+                d.plates
+                    .paint_text(&format!("thermal/fan{i}/rpm"), &fan_rpm(f));
+                fan_gauge_paint(
+                    d,
+                    &format!("thermal/fan{i}/gauge"),
+                    f,
+                    (left_w / 2.0) as i32,
+                    4,
+                );
+                d.texts
+                    .set(&format!("thermal/fan{i}/caption"), &fan_caption(f));
+                if let Control::SensorCurve { sensor_id, .. } = &f.control {
+                    d.texts.set(
+                        &format!("thermal/fan{i}/now"),
+                        &curve_now(&s.fans.sensors, sensor_id),
+                    );
+                }
+            }
+            for x in &s.fans.sensors {
+                sensor_bar_paint(d, x);
+                d.texts.set(
+                    &format!("thermal/sensor/{}/c", x.id),
+                    &format!("{:.1}°", x.celsius),
+                );
+            }
+        }
+    }
 }
 
 pub(super) fn build(d: &Deck, k: &Ink, size: Size, w: f32, h: f32) -> El {
+    live(d, size, w, h);
     match size {
         Size::Tile => tile(d, k, w, h),
         Size::Mini => mini(d, k, w),
@@ -94,27 +242,37 @@ fn thermal_chip(k: &Ink, t: Thermal) -> El {
 }
 
 /// A fan's speed between its limits, with a notch at its target.
-fn fan_gauge(d: &Deck, k: &Ink, id: &str, f: &FanStatus, tw: i32, th: i32) -> El {
+fn fan_gauge_paint(d: &Deck, id: &str, f: &FanStatus, tw: i32, th: i32) {
     let range = Some((f.info.min, f.info.max));
     let on = (rpm_level(f.info.current, range) * tw as f32).round() as i32;
     let mark = f
         .target
         .map(|t| (rpm_level(t, range) * (tw - 1) as f32).round() as i32);
-    d.plates.plate(id, 2.0, tw, th, (on, mark), k.ink, |c| {
+    d.plates.paint(id, tw, th, (on, mark), |c| {
         let level = on as f32 / tw as f32;
         match mark {
             Some(m) => draw::level_bar_marked(c, 0, 0, tw, th, level, m as f32 / (tw - 1) as f32),
             None => draw::level_bar(c, 0, 0, tw, th, level),
         }
-    })
+    });
+}
+
+fn fan_gauge(d: &Deck, k: &Ink, id: &str, f: &FanStatus, tw: i32, th: i32) -> El {
+    fan_gauge_paint(d, id, f, tw, th);
+    d.plates.show(id, 2.0, tw, th, k.heat)
+}
+
+fn temp_gauge_paint(d: &Deck, id: &str, celsius: f32, tw: i32, th: i32) {
+    let on = (logic::temp_level(celsius) * tw as f32).round() as i32;
+    d.plates.paint(id, tw, th, on, |c| {
+        draw::level_bar(c, 0, 0, tw, th, on as f32 / tw as f32)
+    });
 }
 
 fn temp_gauge(d: &Deck, k: &Ink, id: &str, celsius: f32, tw: i32, th: i32) -> El {
-    let on = (logic::temp_level(celsius) * tw as f32).round() as i32;
-    let tint = if celsius >= HOT_C { k.accent } else { k.ink };
-    d.plates.plate(id, 2.0, tw, th, on, tint, |c| {
-        draw::level_bar(c, 0, 0, tw, th, on as f32 / tw as f32)
-    })
+    temp_gauge_paint(d, id, celsius, tw, th);
+    let tint = if celsius >= HOT_C { k.accent } else { k.heat };
+    d.plates.show(id, 2.0, tw, th, tint)
 }
 
 /// The switch: full blast one way, automatic the other. Anything else in
@@ -146,7 +304,11 @@ fn switch(d: &Deck, k: &Ink, key: &str, tw: i32, th: i32) -> El {
         .label("Full blast")
         .checked(on);
     if enabled {
-        let flip = set_active(if on { Active::Automatic } else { Active::FullBlast });
+        let flip = set_active(if on {
+            Active::Automatic
+        } else {
+            Active::FullBlast
+        });
         plate.on_press(move |d: &mut Deck, tx: &mut Tx| flip(d, tx))
     } else {
         plate.opacity(0.45)
@@ -166,10 +328,7 @@ fn tile(d: &Deck, k: &Ink, w: f32, h: f32) -> El {
             .child(thermal_chip(k, s.thermal)),
     );
     let temp = headline(s);
-    let reading = match &temp {
-        Some((_, c)) => format!("{c:.0}°"),
-        None => "--°".to_string(),
-    };
+    let reading = reading(&temp);
     let hot = temp.as_ref().is_some_and(|(_, c)| *c >= HOT_C);
     body = body
         .child(
@@ -237,7 +396,11 @@ fn tile(d: &Deck, k: &Ink, w: f32, h: f32) -> El {
                         .items_end()
                         .child(text(f.name.clone()).font(ty::SMALL).color(k.dim))
                         .child(spacer())
-                        .child(kit::num(k, format!("{:.0} rpm", f.info.current))),
+                        .child({
+                            let id = format!("thermal/tile/rpm{i}");
+                            let rpm = format!("{:.0} rpm", f.info.current);
+                            d.texts.bind(&id, &rpm, kit::num(k, rpm.clone()))
+                        }),
                 )
                 .child(fan_gauge(d, k, &format!("thermal/tile/fan{i}"), f, tw, 3)),
         );
@@ -254,23 +417,30 @@ fn mini(d: &Deck, k: &Ink, w: f32) -> El {
     let s = &d.snap;
     let tw = ((w - 16.0) / 2.0) as i32;
     let temp = headline(s);
-    let alarm = trouble(s).is_some_and(|(_, a)| a)
-        || temp.as_ref().is_some_and(|(_, c)| *c >= HOT_C);
-    let rpm = match s.fans.fastest_rpm() {
-        Some(r) => format!("{r:.0} rpm"),
-        None if s.fans.read_at.is_some() => "no fans".into(),
-        None => "reading".into(),
-    };
+    let alarm =
+        trouble(s).is_some_and(|(_, a)| a) || temp.as_ref().is_some_and(|(_, c)| *c >= HOT_C);
+    let rpm = mini_rpm(s);
     col()
         .padding(8.0)
         .gap(7.0)
-        .child(kit::tag(d, k, Inst::Thermal.digit(), rail_name(Inst::Thermal), 1.0, false))
-        .child(d.plates.text(
-            "thermal/mini/temp",
-            2.0,
-            &temp.as_ref().map_or("--°".to_string(), |(_, c)| format!("{c:.0}°")),
-            if alarm { k.accent } else { k.ink },
+        .child(kit::tag(
+            d,
+            k,
+            Inst::Thermal.digit(),
+            rail_name(Inst::Thermal),
+            1.0,
+            false,
         ))
+        .child(
+            d.plates.text(
+                "thermal/mini/temp",
+                2.0,
+                &temp
+                    .as_ref()
+                    .map_or("--°".to_string(), |(_, c)| format!("{c:.0}°")),
+                if alarm { k.accent } else { k.ink },
+            ),
+        )
         .child(temp_gauge(
             d,
             k,
@@ -279,7 +449,11 @@ fn mini(d: &Deck, k: &Ink, w: f32) -> El {
             tw,
             3,
         ))
-        .child(text(rpm).font(ty::NUM_SMALL).color(k.dim))
+        .child(d.texts.bind(
+            "thermal/mini/rpm",
+            &rpm,
+            text(rpm.clone()).font(ty::NUM_SMALL).color(k.dim),
+        ))
 }
 
 /// Why fan control isn't available, what else is going on, and what to do.
@@ -438,9 +612,27 @@ fn set_active(active: Active) -> Act {
 fn set_control(index: u8, control: Control) -> Act {
     kit::act(move |d, _| {
         let control = control.clone();
-        d.run(move |m| {
-            m.update_fan_settings(move |s, fans| s.set_control(fans, index, control))
-        });
+        d.run(move |m| m.update_fan_settings(move |s, fans| s.set_control(fans, index, control)));
+    })
+}
+
+/// Constant, starting from the fan's speed when pressed, to the nearest
+/// step.
+fn constant_from_now(index: u8) -> Act {
+    kit::act(move |d, tx| {
+        let Some(info) = d
+            .snap
+            .fans
+            .fans
+            .iter()
+            .map(|f| f.info)
+            .find(|i| i.index == index)
+        else {
+            return;
+        };
+        let start =
+            (info.current.clamp(info.min, info.max) / logic::RPM_STEP).round() * logic::RPM_STEP;
+        set_control(index, Control::Constant(start.clamp(info.min, info.max)))(d, tx);
     })
 }
 
@@ -466,24 +658,16 @@ fn fan_card(d: &Deck, k: &Ink, f: &FanStatus, list: &[Sensor], ready: bool, w: f
         Control::Constant(_) => 1,
         Control::SensorCurve { .. } => 2,
     };
-    let start = (info.current.clamp(info.min, info.max) / logic::RPM_STEP).round()
-        * logic::RPM_STEP;
     let choices = [
-        Control::Auto,
-        Control::Constant(start.clamp(info.min, info.max)),
-        default_curve(list),
+        set_control(i, Control::Auto),
+        constant_from_now(i),
+        set_control(i, default_curve(list)),
     ];
     let segments = ["Auto", "Constant", "Sensor"]
         .iter()
         .zip(choices)
-        .map(|(label, control)| (label.to_string(), ready.then(|| set_control(i, control))))
+        .map(|(label, act)| (label.to_string(), ready.then_some(act)))
         .collect();
-    let mut caption = format!("{:.0} to {:.0} rpm", info.min, info.max);
-    if let Some(t) = f.target {
-        caption.push_str(&format!(" · target {t:.0}"));
-    } else if info.manual {
-        caption.push_str(" · held by another app");
-    }
     let half = (w - 8.0) / 2.0;
     let mut card = col()
         .w(w)
@@ -495,10 +679,11 @@ fn fan_card(d: &Deck, k: &Ink, f: &FanStatus, list: &[Sensor], ready: bool, w: f
                 .gap(6.0)
                 .child(text(f.name.clone()).font(ty::STRONG).color(k.ink))
                 .child(spacer())
-                .child(d.plates.text(
+                .child(d.plates.show(
                     &format!("thermal/fan{i}/rpm"),
                     2.0,
-                    &format!("{:.0}", info.current),
+                    draw::text_width(&fan_rpm(f)),
+                    draw::GLYPH_H,
                     k.ink,
                 ))
                 .child(text("rpm").font(ty::NUM_SMALL).color(k.dim)),
@@ -511,13 +696,16 @@ fn fan_card(d: &Deck, k: &Ink, f: &FanStatus, list: &[Sensor], ready: bool, w: f
             (w / 2.0) as i32,
             4,
         ))
-        .child(text(caption).font(ty::NUM_SMALL).color(k.faint));
-    let mut controls = col().w_full().gap(7.0).child(kit::segmented(
-        k,
-        &format!("fan{i}-mode"),
-        segments,
-        mode,
-    ));
+        .child(d.texts.bind(
+            &format!("thermal/fan{i}/caption"),
+            &fan_caption(f),
+            text(fan_caption(f)).font(ty::NUM_SMALL).color(k.faint),
+        ));
+    let mut controls =
+        col()
+            .w_full()
+            .gap(7.0)
+            .child(kit::segmented(k, &format!("fan{i}-mode"), segments, mode));
     match &f.control {
         Control::Auto => {}
         Control::Constant(value) => {
@@ -580,9 +768,6 @@ fn fan_card(d: &Deck, k: &Ink, f: &FanStatus, list: &[Sensor], ready: bool, w: f
             let to_minus = (ok(to_c - TEMP_STEP) && to_c - TEMP_STEP > from_c)
                 .then(|| curve(from_c, to_c - TEMP_STEP));
             let to_plus = ok(to_c + TEMP_STEP).then(|| curve(from_c, to_c + TEMP_STEP));
-            let now = found.map_or("sensor not found".to_string(), |s| {
-                format!("now {:.1}°C", s.celsius)
-            });
             let labelled = |label: &str, stepper: El| {
                 col()
                     .w(half)
@@ -596,7 +781,15 @@ fn fan_card(d: &Deck, k: &Ink, f: &FanStatus, list: &[Sensor], ready: bool, w: f
                         .w_full()
                         .child(text("Follows").font(ty::SMALL).color(k.faint))
                         .child(spacer())
-                        .child(text(now).font(ty::NUM_SMALL).color(k.faint)),
+                        .child(
+                            d.texts.bind(
+                                &format!("thermal/fan{i}/now"),
+                                &curve_now(list, sensor_id),
+                                text(curve_now(list, sensor_id))
+                                    .font(ty::NUM_SMALL)
+                                    .color(k.faint),
+                            ),
+                        ),
                 )
                 .child(kit::stepper(
                     k,
@@ -901,7 +1094,6 @@ fn sensor_list(d: &Deck, k: &Ink, w: f32) -> El {
         }
         let hot = x.celsius >= HOT_C;
         let pinned = s.settings.show_temp && x.id == s.settings.menu_temp_sensor;
-        let on = (logic::temp_level(x.celsius) * 20.0).round() as i32;
         let id = x.id.clone();
         let mut line = row()
             .key(format!("sensor/{}", x.id))
@@ -915,31 +1107,33 @@ fn sensor_list(d: &Deck, k: &Ink, w: f32) -> El {
             .radius(2.0)
             .hover_fill(k.lift)
             .child(
-                el().grow(1.0).min_w(0.0).child(
-                    text(x.name.clone())
-                        .font(ty::SMALL)
-                        .color(k.ink)
-                        .truncate(),
-                ),
+                el().grow(1.0)
+                    .min_w(0.0)
+                    .child(text(x.name.clone()).font(ty::SMALL).color(k.ink).truncate()),
             );
         if pinned {
             line = line.child(text("MENU").font(ty::HEAD).color(k.accent));
         }
         line = line
-            .child(d.plates.plate(
-                &format!("thermal/sensor/{}", x.id),
-                2.0,
-                20,
-                2,
-                on,
-                if hot { k.accent } else { k.dim },
-                |c| draw::level_bar(c, 0, 0, 20, 2, on as f32 / 20.0),
-            ))
+            .child({
+                sensor_bar_paint(d, x);
+                d.plates.show(
+                    &format!("thermal/sensor/{}", x.id),
+                    2.0,
+                    20,
+                    2,
+                    if hot { k.accent } else { k.heat },
+                )
+            })
             .child(
                 el().w(40.0).justify_end().child(
-                    text(format!("{:.1}°", x.celsius))
-                        .font(ty::NUM)
-                        .color(if hot { k.accent } else { k.ink }),
+                    d.texts.bind(
+                        &format!("thermal/sensor/{}/c", x.id),
+                        &format!("{:.1}°", x.celsius),
+                        text(format!("{:.1}°", x.celsius))
+                            .font(ty::NUM)
+                            .color(if hot { k.accent } else { k.ink }),
+                    ),
                 ),
             )
             .on_press(move |d: &mut Deck| {
@@ -1054,21 +1248,14 @@ fn full(d: &Deck, k: &Ink, w: f32, h: f32) -> El {
     let s = &d.snap;
     let f = &s.fans;
     let ready = f.helper.is_ready();
-    let (left_w, right_w) = (296.0, w - 32.0 - 296.0 - 17.0 - 8.0);
-    let count = match f.fans.len() {
-        0 if f.read_at.is_some() => "no fans".to_string(),
-        0 => "reading".to_string(),
-        1 => "1 fan".to_string(),
-        n => format!("{n} fans"),
-    };
-    let mut about = vec![count, s.fan_settings.active.label().to_string()];
-    if let Some((name, c)) = headline(s) {
-        about.push(format!("{name} {c:.0}°C"));
-    }
+    let (left_w, right_w) = full_columns(w);
     let mut left = col().w(left_w).gap(12.0);
     if f.fans.is_empty() {
         let (title, detail) = if f.read_at.is_some() {
-            ("No fans", "This Mac is fanless, or doesn't report its fans.")
+            (
+                "No fans",
+                "This Mac is fanless, or doesn't report its fans.",
+            )
         } else {
             ("Reading the fans", "The first reading takes a moment.")
         };
@@ -1087,28 +1274,21 @@ fn full(d: &Deck, k: &Ink, w: f32, h: f32) -> El {
         .child(presets(d, k, ready, left_w))
         .child(kit::rule(k))
         .child(prefs(d, k, left_w));
-    let mut page = col()
-        .size(w, h)
-        .padding(16.0)
-        .gap(12.0)
-        .child(full_header(
-            d,
-            k,
-            Inst::Thermal.digit(),
-            "THERMAL",
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    el().grow(1.0).min_w(0.0).child(
-                        text(about.join(" · "))
-                            .font(ty::SMALL)
-                            .color(k.dim)
-                            .truncate(),
-                    ),
-                )
-                .child(thermal_chip(k, s.thermal)),
-        ));
+    let mut page = col().size(w, h).padding(16.0).gap(12.0).child(full_header(
+        d,
+        k,
+        Inst::Thermal.digit(),
+        "THERMAL",
+        row()
+            .gap(8.0)
+            .center_y()
+            .child(
+                el().grow(1.0)
+                    .min_w(0.0)
+                    .child(text(full_about(s)).font(ty::SMALL).color(k.dim).truncate()),
+            )
+            .child(thermal_chip(k, s.thermal)),
+    ));
     let notices = banners(d, k);
     let scroll = |key: &str, w: f32, content: El| {
         col()
@@ -1136,7 +1316,11 @@ fn full(d: &Deck, k: &Ink, w: f32, h: f32) -> El {
             .gap(8.0)
             .child(scroll("thermal-controls", left_w, left_all))
             .child(el().w(1.0).h_full().fill(k.rule))
-            .child(scroll("thermal-sensors", right_w, sensor_list(d, k, right_w))),
+            .child(scroll(
+                "thermal-sensors",
+                right_w,
+                sensor_list(d, k, right_w),
+            )),
     );
     page
 }

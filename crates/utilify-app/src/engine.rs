@@ -22,18 +22,18 @@ use utilify_core::alerts::{
 use utilify_core::awake::{
     self, Activation, Assertions, KeepAwake, Kind, Mode, ScreenSaverGate, Session, Signals,
 };
+use utilify_core::disk::DiskUsage;
 use utilify_core::disk_history::{self, DiskHistory};
 use utilify_core::fans::client::HelperPaths;
 use utilify_core::fans::service::{FanService, FanSnapshot, SensorDemand};
 use utilify_core::fans::{self, FanSettings};
 use utilify_core::health::{self, Check, Health};
+use utilify_core::history::RatePoint;
 use utilify_core::monitor::Monitor;
+use utilify_core::net::NetRates;
 use utilify_core::power::{self, PowerState};
 use utilify_core::settings::{self, Settings};
 use utilify_core::speedtest::{self, SpeedTestResult};
-use utilify_core::disk::DiskUsage;
-use utilify_core::history::RatePoint;
-use utilify_core::net::NetRates;
 use utilify_smc::FanInfo;
 
 pub use crate::notify::{Notice, NoticeAction};
@@ -88,7 +88,7 @@ impl Store {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum SpeedTest {
     #[default]
     Idle,
@@ -108,7 +108,9 @@ pub struct Model {
     pub monitor: Monitor,
     pub settings: Settings,
     settings_path: Option<PathBuf>,
-    pub disk_history: DiskHistory,
+    /// Shared with the snapshots, so handing one out doesn't copy a month
+    /// of samples.
+    pub disk_history: Arc<DiskHistory>,
     disk_history_path: Option<PathBuf>,
     pub speed_test: SpeedTest,
     /// Set to stop the running test; each run gets its own flag.
@@ -168,6 +170,7 @@ impl Model {
             disk_history: disk_history_path
                 .as_deref()
                 .map(disk_history::load)
+                .map(Arc::new)
                 .unwrap_or_default(),
             disk_history_path,
             speed_test: SpeedTest::Idle,
@@ -430,10 +433,7 @@ impl Model {
     }
 
     /// Change the fan presets or controls, persist them, and apply them now.
-    pub fn update_fan_settings(
-        &mut self,
-        f: impl FnOnce(&mut FanSettings, &[FanInfo]),
-    ) {
+    pub fn update_fan_settings(&mut self, f: impl FnOnce(&mut FanSettings, &[FanInfo])) {
         let infos = self.fan_infos();
         f(&mut self.fan_settings, &infos);
         self.save(Store::Fans);
@@ -449,8 +449,14 @@ impl Model {
         let cli = self
             .cli_sensors_at
             .is_some_and(|t| t.elapsed() < crate::control::SENSORS_FOR);
-        let demand = if self.engine.watching() || cli {
+        // Picking sensors is Apple Silicon only; elsewhere it's all or none.
+        let picks = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+        let demand = if cli || (self.engine.watching() && (self.engine.sensor_list() || !picks)) {
             SensorDemand::All
+        } else if self.engine.watching() {
+            // The headline temperature: the menu bar's sensor, else the
+            // CPU core average, as the deck picks it.
+            SensorDemand::Live(vec![self.settings.menu_temp_sensor.clone()])
         } else if self.settings.show_temp {
             SensorDemand::Only(vec![self.settings.menu_temp_sensor.clone()])
         } else {
@@ -496,7 +502,7 @@ impl Model {
         self.sync_awake();
         self.screen_saver_check();
         if let Some(disk) = self.monitor.disk()
-            && self.disk_history.record(disk_history::unix_now(), disk)
+            && Arc::make_mut(&mut self.disk_history).record(disk_history::unix_now(), disk)
         {
             self.save(Store::DiskHistory);
         }
@@ -786,7 +792,7 @@ pub struct Snapshot {
     /// Bytes (received, sent) since launch.
     pub totals: (u64, u64),
     pub disk: Option<DiskUsage>,
-    pub disk_history: DiskHistory,
+    pub disk_history: Arc<DiskHistory>,
     pub speed_test: SpeedTest,
     pub thermal: Thermal,
     pub awake: Option<Session>,
@@ -853,6 +859,8 @@ enum Msg {
 pub struct Engine {
     tx: mpsc::Sender<Msg>,
     watching: Arc<AtomicBool>,
+    /// The open deck shows every sensor (the zoomed thermal instrument).
+    sensor_list: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -867,6 +875,7 @@ impl Engine {
         let engine = Engine {
             tx,
             watching: Arc::new(AtomicBool::new(false)),
+            sensor_list: Arc::new(AtomicBool::new(false)),
         };
         let handle = engine.clone();
         spawn("engine", move || {
@@ -951,11 +960,25 @@ impl Engine {
     }
 
     /// The deck opened or closed: start or stop making snapshots and
-    /// reading every sensor.
+    /// reading the sensors every second.
     pub fn set_watching(&self, on: bool) {
         if self.watching.swap(on, Ordering::Relaxed) != on {
             let _ = self.tx.send(Msg::Watching);
         }
+    }
+
+    /// Whether the deck shows every sensor. Reading them all costs twice
+    /// what the headline temperature does, so the rest of the deck makes do
+    /// with that.
+    pub fn show_sensor_list(&self, on: bool) {
+        if self.sensor_list.swap(on, Ordering::Relaxed) != on {
+            let _ = self.tx.send(Msg::Watching);
+        }
+    }
+
+    /// See [`Engine::show_sensor_list`].
+    pub fn sensor_list(&self) -> bool {
+        self.sensor_list.load(Ordering::Relaxed)
     }
 
     /// On quit: end the keep-awake session, fans back to automatic. Waits

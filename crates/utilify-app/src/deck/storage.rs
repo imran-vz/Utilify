@@ -8,7 +8,7 @@ use super::logic;
 use super::theme::{Ink, ty};
 use super::{Deck, Inst, Size, full_header, hash_debug, rail_name};
 use rune::{El, PointerEvent, Tx, col, el, row, spacer, text};
-use std::hash::Hasher;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use utilify_core::disk::DiskUsage;
 use utilify_core::disk_history::{self, DiskSample};
@@ -34,8 +34,9 @@ const CHART: (i32, i32) = (266, 74);
 const TREND_MIN_SECS: u64 = 3_600;
 
 pub(super) fn version(d: &Deck, h: &mut impl Hasher) {
-    hash_debug(h, &d.snap.disk);
-    hash_debug(h, &d.snap.disk_history);
+    // Digested when they change (2,880 samples aren't worth formatting
+    // on every snapshot).
+    d.digest.disk.hash(h);
 }
 
 pub(super) fn build(d: &Deck, k: &Ink, size: Size, w: f32, h: f32) -> El {
@@ -46,8 +47,19 @@ pub(super) fn build(d: &Deck, k: &Ink, size: Size, w: f32, h: f32) -> El {
     }
 }
 
-/// The volume as blocks, in ink with the part past the critical mark in
-/// the accent.
+/// The colour of used space: green while it's fine, amber past the warning
+/// line, the accent past the critical one. The chip beside it says the
+/// same in words, and the zones keep their own dots and outlines.
+fn level_tint(d: &Deck, k: &Ink, disk: DiskUsage) -> rune::Color {
+    match d.snap.settings.storage_level(disk.used_fraction()) {
+        StorageLevel::Ok => k.good,
+        StorageLevel::Warn => k.warn,
+        StorageLevel::Danger => k.accent,
+    }
+}
+
+/// The volume as blocks, in the level's colour with the part past the
+/// critical mark in the accent.
 fn matrix(d: &Deck, k: &Ink, id: &str, m: Matrix, disk: DiskUsage) -> El {
     let (warn, critical) = d.snap.settings.storage_thresholds();
     let used = disk.used_fraction();
@@ -70,7 +82,7 @@ fn matrix(d: &Deck, k: &Ink, id: &str, m: Matrix, disk: DiskUsage) -> El {
         )
     };
     el().size(m.width() as f32 * 2.0, m.height() as f32 * 2.0)
-        .child(layer(Layer::Ink, k.ink).absolute(0.0, 0.0))
+        .child(layer(Layer::Ink, level_tint(d, k, disk)).absolute(0.0, 0.0))
         .child(layer(Layer::Accent, k.accent).absolute(0.0, 0.0))
 }
 
@@ -166,7 +178,10 @@ fn tile(d: &Deck, k: &Ink, w: f32, h: f32) -> El {
                     col()
                         .items_end()
                         .gap(1.0)
-                        .child(kit::num(k, format!("{} free", format::bytes(disk.available))))
+                        .child(kit::num(
+                            k,
+                            format!("{} free", format::bytes(disk.available)),
+                        ))
                         .child(
                             text(format!(
                                 "{} of {}",
@@ -197,16 +212,18 @@ fn mini(d: &Deck, k: &Ink, w: f32) -> El {
         return body.child(text("reading").font(ty::NUM_SMALL).color(k.dim));
     };
     let used = disk.used_fraction();
-    let alarm = s.settings.storage_level(used) == StorageLevel::Danger;
-    let tint = if alarm { k.accent } else { k.ink };
+    let tint = level_tint(d, k, disk);
     let on = (used * tw as f64).round() as i32;
     body.child(
         d.plates
             .text("storage/mini/pct", 2.0, &format::percent(used), tint),
     )
-    .child(d.plates.plate("storage/mini/bar", 2.0, tw, 3, on, tint, |c| {
-        draw::level_bar(c, 0, 0, tw, 3, on as f32 / tw as f32)
-    }))
+    .child(
+        d.plates
+            .plate("storage/mini/bar", 2.0, tw, 3, on, tint, |c| {
+                draw::level_bar(c, 0, 0, tw, 3, on as f32 / tw as f32)
+            }),
+    )
     .child(
         text(format!("{} free", format::bytes(disk.available)))
             .font(ty::NUM_SMALL)
@@ -217,6 +234,7 @@ fn mini(d: &Deck, k: &Ink, w: f32) -> El {
 /// Used space over the stored history. Moving over it reads off a sample.
 fn history(d: &Deck, k: &Ink, list: &[DiskSample]) -> El {
     let (tw, th) = CHART;
+    let tint = d.snap.disk.map_or(k.ink, |disk| level_tint(d, k, disk));
     let (w, h) = (tw as f32 * 2.0, th as f32 * 2.0);
     let spanned = list
         .first()
@@ -242,11 +260,9 @@ fn history(d: &Deck, k: &Ink, list: &[DiskSample]) -> El {
     let mut out = col().w(w).gap(6.0).child(kit::head_row(
         k,
         "Used space over time",
-        text(reading).font(ty::NUM_SMALL).color(if hover.is_some() {
-            k.ink
-        } else {
-            k.faint
-        }),
+        text(reading)
+            .font(ty::NUM_SMALL)
+            .color(if hover.is_some() { k.ink } else { k.faint }),
     ));
     if list.len() < 2 || spanned < TREND_MIN_SECS {
         return out.child(kit::empty(
@@ -266,7 +282,7 @@ fn history(d: &Deck, k: &Ink, list: &[DiskSample]) -> El {
     let xs: Rc<Vec<f32>> = Rc::new(points.iter().map(|p| p.0).collect());
     let chart = d
         .plates
-        .plate("storage/history", 2.0, tw, th, key.finish(), k.ink, |c| {
+        .plate("storage/history", 2.0, tw, th, key.finish(), tint, |c| {
             draw::history_chart(c, tw, th, &points, hover)
         })
         .key("storage-chart")
@@ -350,7 +366,8 @@ fn full(d: &Deck, k: &Ink, w: f32, h: f32) -> El {
         .child(level_chip(d, k, disk));
     let alarm = set.storage_level(disk.used_fraction()) == StorageLevel::Danger;
     let list = samples(d);
-    let step = |critical_moves, up| threshold(logic::storage_step(warn, critical, critical_moves, up));
+    let step =
+        |critical_moves, up| threshold(logic::storage_step(warn, critical, critical_moves, up));
     page.child(full_header(d, k, Inst::Storage.digit(), "STORAGE", about))
         .child(
             row()
@@ -414,18 +431,16 @@ fn full(d: &Deck, k: &Ink, w: f32, h: f32) -> El {
                         )),
                 )
                 .child(el().w(1.0).self_stretch().fill(k.rule))
-                .child(
-                    col().grow(1.0).min_w(0.0).child(kit::switch_row(
-                        d,
-                        k,
-                        "storage-notify",
-                        "Notify when critical",
-                        Some(format!("Once, when used space passes {critical}%")),
-                        set.storage_notify,
-                        set.notify_enabled,
-                        |s| s.storage_notify = !s.storage_notify,
-                    )),
-                ),
+                .child(col().grow(1.0).min_w(0.0).child(kit::switch_row(
+                    d,
+                    k,
+                    "storage-notify",
+                    "Notify when critical",
+                    Some(format!("Once, when used space passes {critical}%")),
+                    set.storage_notify,
+                    set.notify_enabled,
+                    |s| s.storage_notify = !s.storage_notify,
+                ))),
         )
 }
 

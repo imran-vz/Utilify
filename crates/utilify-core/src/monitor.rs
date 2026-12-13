@@ -15,8 +15,10 @@ pub const DISK_REFRESH: Duration = Duration::from_secs(10);
 const DISK_MOVED: u64 = 16 << 20;
 const DISK_REREAD: Duration = Duration::from_secs(120);
 
-/// Samples kept for the dashboard graph.
-pub const HISTORY_LEN: usize = 120;
+/// Samples kept for the deck's graphs. The widest (the network graph
+/// zoomed) shows 133; with fewer kept it never filled, and kept a dotted
+/// gap down its left side for good.
+pub const HISTORY_LEN: usize = 150;
 
 pub struct Monitor {
     meter: NetMeter,
@@ -100,8 +102,7 @@ impl Monitor {
         let free = disk::quick_free_root();
         let moved = match (free, self.disk_quick) {
             (Some(free), Some((was, at))) => {
-                free.abs_diff(was) >= DISK_MOVED
-                    || now.saturating_duration_since(at) >= DISK_REREAD
+                free.abs_diff(was) >= DISK_MOVED || now.saturating_duration_since(at) >= DISK_REREAD
             }
             _ => true,
         };

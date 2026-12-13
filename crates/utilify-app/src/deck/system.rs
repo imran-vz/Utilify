@@ -122,7 +122,13 @@ pub(super) fn line(d: &Deck, k: &Ink) -> El {
         power = power.child(b);
     }
     state = state
-        .child(power.child(text(power_words(d, !s.problems.is_empty() || unwell)).font(ty::SMALL).color(k.ink)))
+        .child(
+            power.child(
+                text(power_words(d, !s.problems.is_empty() || unwell))
+                    .font(ty::SMALL)
+                    .color(k.ink),
+            ),
+        )
         .child(reading(k, "Thermal", thermal.into(), hot))
         .child(reading(k, "Health", health, unwell));
     if !s.problems.is_empty() {
@@ -378,10 +384,10 @@ fn general(d: &Deck, k: &Ink, w: f32) -> El {
     out
 }
 
-fn checks(d: &Deck, k: &Ink, w: f32) -> El {
+/// When the checks last ran, in words.
+pub(super) fn checked_when(d: &Deck) -> String {
     let s = &d.snap;
-    let (words, unwell) = health_words(d);
-    let when = if s.health_running {
+    if s.health_running {
         "checking".to_string()
     } else {
         match s.health_at.map(|t| d.secs_since(t)) {
@@ -389,7 +395,13 @@ fn checks(d: &Deck, k: &Ink, w: f32) -> El {
             Some(secs) => format!("checked {} ago", format::span(secs)),
             None => String::new(),
         }
-    };
+    }
+}
+
+fn checks(d: &Deck, k: &Ink, w: f32) -> El {
+    let s = &d.snap;
+    let (words, unwell) = health_words(d);
+    let when = checked_when(d);
     let mut out = col()
         .w(w)
         .gap(8.0)
@@ -425,29 +437,32 @@ fn checks(d: &Deck, k: &Ink, w: f32) -> El {
             Health::Warn => ("!", k.ink),
             Health::Fail => ("×", k.accent),
         };
-        let mut words = col().grow(1.0).min_w(0.0).gap(1.0).child(
-            text(c.name.clone())
-                .font(ty::BODY)
-                .color(if c.status == Health::Fail {
-                    k.accent
-                } else {
-                    k.ink
-                }),
-        );
+        let mut words =
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    text(c.name.clone())
+                        .font(ty::BODY)
+                        .color(if c.status == Health::Fail {
+                            k.accent
+                        } else {
+                            k.ink
+                        }),
+                );
         if !c.detail.is_empty() {
             words = words.child(text(c.detail.clone()).font(ty::SMALL).color(k.faint).wrap());
         }
         let mut line = row()
             .w_full()
             .gap(8.0)
-            .child(
-                el().w(14.0).h(16.0).center().child(d.plates.text(
-                    &format!("health/{}", c.id),
-                    2.0,
-                    mark,
-                    tint,
-                )),
-            )
+            .child(el().w(14.0).h(16.0).center().child(d.plates.text(
+                &format!("health/{}", c.id),
+                2.0,
+                mark,
+                tint,
+            )))
             .child(words);
         if let Some(fix) = c.fix {
             line = line.child(kit::button(

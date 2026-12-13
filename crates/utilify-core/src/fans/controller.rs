@@ -7,8 +7,10 @@
 //!
 //! The overheating guard sits on top: if the chip stays hot while some fan
 //! is held below its maximum, every fan goes back to the system's own
-//! control until the chip has cooled down. Manual fans also go back when no
-//! temperature can be read, since then nothing could be guarded.
+//! control until the chip has cooled down. Fans held below their maximum
+//! also go back when no temperature can be read, since then nothing could
+//! be guarded. A fan at its maximum needs no guarding, so full blast runs
+//! without reading a single temperature.
 
 use super::client::{ClientError, HelperClient};
 use super::{Control, CurveFollower, FanReading, FanSettings, curve_rpm, fan_name};
@@ -288,7 +290,8 @@ impl FanController {
 
         let hottest = watched(sensors);
         report.overheat = self.guard(hottest, fans, &wanted, now);
-        if wanted.iter().any(Option::is_some) && (report.overheat.is_some() || hottest.is_none()) {
+        let blind = hottest.is_none() && held_low(fans, &wanted);
+        if wanted.iter().any(Option::is_some) && (report.overheat.is_some() || blind) {
             let why = match &report.overheat {
                 Some(o) => format!(
                     "{} at {:.0}°C: automatic until it's below {GUARD_RELEASE_C:.0}°C",
@@ -355,12 +358,8 @@ impl FanController {
             }
             _ => self.hot_since = None,
         }
-        let held_low = fans
-            .iter()
-            .zip(wanted)
-            .any(|(f, w)| w.is_some_and(|rpm| rpm < f.max - DEADBAND_RPM));
         if self.tripped.is_none()
-            && held_low
+            && held_low(fans, wanted)
             && let (Some(t), Some(r)) = (self.hot_since, reading)
             && now.saturating_duration_since(t) >= GUARD_TRIP_AFTER
         {
@@ -526,6 +525,14 @@ impl FanController {
 }
 
 /// The hottest CPU, GPU or SoC sensor: what the guard watches.
+/// Whether some fan is wanted below its maximum: the only case the guard
+/// can make cooler.
+pub(crate) fn held_low(fans: &[FanInfo], wanted: &[Option<f32>]) -> bool {
+    fans.iter()
+        .zip(wanted)
+        .any(|(f, w)| w.is_some_and(|rpm| rpm < f.max - DEADBAND_RPM))
+}
+
 fn watched(sensors: &[Sensor]) -> Option<&Sensor> {
     sensors
         .iter()
@@ -800,6 +807,20 @@ mod tests {
         let r = c.tick(&reading(), &cpu(99.0), &full, t + 2 * GUARD_TRIP_AFTER);
         assert_eq!(r.overheat, None);
         assert_eq!(r.fans[0].target, Some(5000.0));
+    }
+
+    #[test]
+    fn full_blast_needs_no_temperature() {
+        let h = FakeHelper::two_fans();
+        let mut c = controller(&h);
+        let full = FanSettings {
+            active: Active::FullBlast,
+            ..Default::default()
+        };
+        let r = c.tick(&reading(), &[], &full, Instant::now());
+        assert_eq!(r.fans[0].target, Some(5000.0));
+        assert_eq!(r.fans[0].issue, None);
+        assert!(c.holding());
     }
 
     #[test]
