@@ -19,9 +19,8 @@ authors = ["Imran"]
 [profile.dev]
 incremental = true
 
+# As in ../Cargo.toml, which says why there's no LTO.
 [profile.release]
-lto = true
-codegen-units = 1
 strip = true
 panic = "unwind"
 

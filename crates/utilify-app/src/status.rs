@@ -267,9 +267,6 @@ pub fn screen_saver_label(settings: &Settings) -> String {
     )
 }
 
-/// The running-app list is a system query. It's refreshed when the pointer
-/// reaches the status item, before the menu can open, and this often for a
-
 /// What the strip shows for this model.
 pub fn strip_content(m: &Model) -> StripContent {
     let r = m.monitor.rates();
@@ -742,7 +739,7 @@ mod layers {
                     && mid.x < screen.origin.x + screen.size.width
                     && top - (f.origin.y + f.size.height) < 8.0
                     && top - f.origin.y > 0.0;
-                on_screen.then(|| crate::placement::Item {
+                on_screen.then_some(crate::placement::Item {
                     x: f.origin.x - screen.origin.x,
                     w: f.size.width,
                     bottom: if bar > 0.0 { bar } else { top - f.origin.y },

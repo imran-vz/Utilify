@@ -19,9 +19,9 @@ authors = ["Imran"]
 [profile.dev]
 incremental = true
 
+# No LTO: it re-optimises Rune and every other dependency on each build, which
+# took minutes after a one-line change. It saves about 8 MB of binary.
 [profile.release]
-lto = true
-codegen-units = 1
 strip = true
 panic = "unwind"
 

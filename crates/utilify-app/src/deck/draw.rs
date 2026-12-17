@@ -109,6 +109,7 @@ impl Plates {
     /// The picture called `id`, `w` by `h` texels of `cell` points, as an
     /// element of that size. `key` is everything `draw` depends on: the
     /// picture is drawn again only when it differs from last time.
+    #[allow(clippy::too_many_arguments)]
     pub fn plate(
         &self,
         id: &str,
@@ -203,12 +204,6 @@ impl Plates {
     #[cfg(test)]
     pub fn drawn(&self) -> u64 {
         self.drawn.get()
-    }
-
-    /// Forget every picture, freeing their memory.
-    #[cfg(test)]
-    pub fn clear(&self) {
-        self.map.borrow_mut().clear();
     }
 }
 
@@ -775,7 +770,7 @@ mod tests {
         let mut c = Canvas::new(20, 2, 1);
         level_bar(&mut c, 0, 0, 20, 2, 0.5);
         assert!(c.a[..10].iter().all(|&v| v == 255));
-        assert!(c.a[10..20].iter().any(|&v| v == 0));
+        assert!(c.a[10..20].contains(&0));
         let mut full = Canvas::new(20, 2, 1);
         level_bar(&mut full, 0, 0, 20, 2, 7.0);
         assert_eq!(ink(&full), 40);

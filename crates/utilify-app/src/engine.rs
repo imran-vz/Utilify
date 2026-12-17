@@ -606,8 +606,8 @@ impl Model {
             match event {
                 AlertEvent::Post(a) => out.post.push(Notice {
                     tag: a.kind.tag().into(),
-                    title: a.title.into(),
-                    body: a.body.into(),
+                    title: a.title,
+                    body: a.body,
                     actions: a
                         .actions
                         .into_iter()

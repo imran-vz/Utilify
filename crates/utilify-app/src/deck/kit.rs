@@ -296,6 +296,7 @@ pub fn setting(k: &Ink, title: &str, detail: Option<String>, control: El) -> El 
 
 /// [`setting`] with a switch that flips one setting. `enabled: false` dims
 /// the row and locks the switch.
+#[allow(clippy::too_many_arguments)]
 pub fn switch_row(
     d: &Deck,
     k: &Ink,

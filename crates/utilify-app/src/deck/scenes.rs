@@ -450,7 +450,10 @@ fn alarmed() -> Snapshot {
     s
 }
 
-pub const SCENES: &[(&str, fn(&mut Deck))] = &[
+/// A name, and what puts the deck in that state.
+type Scene = (&'static str, fn(&mut Deck));
+
+pub const SCENES: &[Scene] = &[
     ("home", |d| show(d, Panel::Overview, busy())),
     ("home-alarm", |d| show(d, Panel::Overview, alarmed())),
     ("first-launch", |d| d.panel = Panel::Overview),
