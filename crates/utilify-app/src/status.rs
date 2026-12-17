@@ -1,7 +1,6 @@
-//! The menu-bar status item: a dithered strip (temperature and fan speed,
-//! the two rates, a graph of recent traffic over the storage bar), a
-//! tooltip with the numbers, and a menu with the preferences, keep awake
-//! and fans.
+//! The menu-bar status item: a strip (temperature and fan speed, the
+//! network speed over the storage percentage), a tooltip with the numbers,
+//! and a menu with the preferences, keep awake and fans.
 //!
 //! Left click toggles the deck; right click opens the menu.
 //!
@@ -21,7 +20,6 @@ use rune::{Tray, TrayIcon, TrayItem, TraySpec};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use utilify_core::awake::{self, KeepAwake, Mode};
-use utilify_core::dither::Canvas;
 use utilify_core::fans::controller::{FanStatus, HelperStatus};
 use utilify_core::fans::service::FanSnapshot;
 use utilify_core::fans::{Active, Control, FanSettings};
@@ -29,7 +27,7 @@ use utilify_core::format;
 use utilify_core::monitor::Monitor;
 use utilify_core::sensors;
 use utilify_core::settings::{INTERVALS_MS, Settings};
-use utilify_core::strip::{self, StripContent, StripRenderer};
+use utilify_core::strip::{self, Picture, StripContent, StripRenderer};
 
 /// The temperature and fan readout. Each shows when `Some`; `Some(None)`
 /// is a value not read yet, drawn as `--`.
@@ -216,9 +214,9 @@ pub fn readout(settings: &Settings, fans: &FanSnapshot) -> Readout {
 }
 
 /// Hover text for the status item: free space, the keep-awake session
-/// when one runs, and the rates when the strip doesn't show them (`rates`).
-/// With the rates in the strip the text only changes when the disk does,
-/// so setting it costs nothing from one tick to the next.
+/// when one runs, and the rates when the strip doesn't show the speed
+/// (`rates`). With the speed in the strip the text only changes when the
+/// disk does, so setting it costs nothing from one tick to the next.
 pub fn tooltip(m: &Monitor, awake: Option<&str>, rates: bool) -> String {
     let mut lines = Vec::new();
     if rates {
@@ -284,7 +282,6 @@ pub fn strip_content(m: &Model) -> StripContent {
         .max_by(|a, b| a.info.current.total_cmp(&b.info.current))
         .map(|f| (f.info.min, f.info.max));
     StripContent {
-        points: m.monitor.history().tail(strip::SLOTS),
         rates: m.settings.show_rates.then_some((r.down, r.up)),
         disk_used: m.monitor.disk().map(|d| d.used_fraction()),
         awake: m.keep_awake.is_active(),
@@ -351,7 +348,7 @@ pub fn menu(m: &Model, apps: &[system::RunningApp], now: Instant) -> Vec<TrayIte
         refresh,
         check(
             MenuAction::ToggleRates,
-            "Show Speeds in Menu Bar",
+            "Show Network Speed in Menu Bar",
             s.show_rates,
         ),
         check(
@@ -529,7 +526,7 @@ fn fans_menu(fans: &FanSnapshot, settings: &FanSettings) -> TrayItem {
 #[derive(Default)]
 pub struct Frame {
     /// One pixel per point, and two.
-    pub at: [Canvas; 2],
+    pub at: [Picture; 2],
     pub width_pt: u32,
 }
 
@@ -605,8 +602,8 @@ impl StatusItem {
             width_pt: content.width_pt(),
         };
         let mut changed = false;
-        for (i, canvas) in frame.at.iter_mut().enumerate() {
-            changed |= d.renderer.render(&content, i as u32 + 1, canvas);
+        for (i, picture) in frame.at.iter_mut().enumerate() {
+            changed |= d.renderer.render(&content, i as u32 + 1, picture);
         }
         if changed {
             if frame.width_pt != d.frame.width_pt
@@ -653,7 +650,7 @@ fn blank(width_pt: u32) -> TrayIcon {
 /// macOS shows a status item once per display, each in an `NSStatusBarWindow`
 /// of this app, and keeps a few spare copies besides. Every one of those
 /// windows gets a layer of its own, with the picture in that window's scale
-/// and ink: white on a dark menu bar, black on a light one.
+/// and colours: white ink on a dark menu bar, black on a light one.
 #[cfg(target_os = "macos")]
 mod layers {
     use super::Frame;
@@ -767,12 +764,12 @@ mod layers {
         unsafe fn get(&mut self, two_x: bool, dark: bool) -> *mut c_void {
             let slot = &mut self.made[two_x as usize][dark as usize];
             if slot.is_null() {
-                let canvas = &self.frame.at[two_x as usize];
+                let picture = &self.frame.at[two_x as usize];
+                let canvas = &picture.canvas;
                 if canvas.width == 0 || canvas.height == 0 {
                     return std::ptr::null_mut();
                 }
-                let ink = if dark { [255; 3] } else { [0; 3] };
-                canvas.to_rgba(ink, INK_ALPHA, true, &mut self.rgba);
+                picture.to_rgba(dark, INK_ALPHA, &mut self.rgba);
                 unsafe {
                     let data: Retained<AnyObject> = msg_send![
                         class!(NSData),

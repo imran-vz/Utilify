@@ -315,7 +315,7 @@ fn general(d: &Deck, k: &Ink, w: f32) -> El {
             d,
             k,
             "menu-rates",
-            "Network speeds",
+            "Network speed",
             None,
             set.show_rates,
             true,

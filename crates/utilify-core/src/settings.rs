@@ -12,7 +12,7 @@ pub const INTERVALS_MS: [u64; 4] = [500, 1000, 2000, 5000];
 pub struct Settings {
     /// How often the counters are sampled and the icon redrawn.
     pub interval_ms: u64,
-    /// Show the download/upload rates as text next to the icon.
+    /// Show the network speed (download plus upload) in the menu bar.
     pub show_rates: bool,
     /// Show a temperature next to the icon...
     pub show_temp: bool,
@@ -264,7 +264,12 @@ pub const FIELDS: &[Field] = {
     const NOTIFY: &str = "Notifications";
     &[
         field("interval_ms", MENU, "Refresh every", Interval),
-        field("show_rates", MENU, "Show speeds next to the icon", Bool),
+        field(
+            "show_rates",
+            MENU,
+            "Show network speed in the menu bar",
+            Bool,
+        ),
         field("show_temp", MENU, "Show temperature next to the icon", Bool),
         field("menu_temp_sensor", MENU, "Temperature sensor shown", Sensor),
         field("show_fan_rpm", MENU, "Show the fastest fan's speed", Bool),

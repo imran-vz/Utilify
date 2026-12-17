@@ -8,22 +8,21 @@ native Rust.
 
 ## The menu-bar strip
 
-The strip redraws every tick (0.5, 1, 2 or 5 s). It is drawn in one ink, as
-one-bit dither patterns on the point grid, with its own 5×7 pixel digits, so
-it is the same sharp picture on a Retina display and a plain one. From left
-to right:
+The strip redraws every tick (0.5, 1, 2 or 5 s). It is drawn on the point
+grid with its own 5×7 pixel digits, so it is the same sharp picture on a
+Retina display and a plain one. From left to right:
 
 - a temperature from any sensor (CPU Core Average by default) over the
   fastest fan's speed, each with a level bar under it. Solid is the value,
   dots are the rest of the range.
-- the download ▼ and upload ▲ rates (`7.6M`, `21K`, fixed width so the item
-  doesn't jitter).
-- a graph of the last 40 download samples over the storage bar, whose solid
-  part is used space.
+- the network speed, download and upload added together (`7.6M`, fixed width
+  so the item doesn't jitter). It is green with a ▼ when download is the
+  larger of the two and yellow with a ▲ when upload is.
+- under it, how much of the startup disk is used (`62%`).
 
-A capsule at the left end shows while a keep-awake session runs. Each part
-can be turned off in System or from the menu's "Show Speeds / Temperature /
-Fan Speed in Menu Bar", and takes no room when it is off.
+A capsule at the left end shows while a keep-awake session runs. The network
+speed, temperature and fan speed can each be turned off in System or from the
+menu's "Show ... in Menu Bar" items. The storage percentage always shows.
 
 The strip follows the light or dark menu bar, and dims with the other items
 on a display that isn't the active one.
@@ -31,7 +30,7 @@ on a display that isn't the active one.
 Left click opens the deck. Right click opens the menu: Open Utilify, Open
 Workbench, Keep Awake, Fans, Downloads, the refresh interval, the "Show ... in Menu
 Bar" toggles, and Quit. Hovering the item shows free space and any
-keep-awake session (and the rates, when the strip doesn't show them).
+keep-awake session (and both rates, when the strip doesn't show the speed).
 
 ## The deck
 

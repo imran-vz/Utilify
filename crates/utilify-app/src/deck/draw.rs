@@ -84,9 +84,9 @@ pub fn hash_points(h: &mut impl Hasher, points: &[RatePoint]) {
     }
 }
 
-/// Below this peak a rate graph stays low, so idle chatter doesn't fill it
-/// (the menu-bar strip uses the same floor).
-pub const MIN_PEAK: f64 = utilify_core::strip::MIN_PEAK;
+/// Below this peak a rate graph stays low, so idle chatter (a few KB/s)
+/// doesn't fill it.
+pub const MIN_PEAK: f64 = 16_000.0;
 
 struct Entry {
     hash: u64,

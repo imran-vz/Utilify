@@ -2,9 +2,7 @@
 //! backgrounds, enlarged, for checking the design by eye.
 //!
 //!   cargo run -p utilify-core --example render_strip -- out.png
-use utilify_core::dither::Canvas;
-use utilify_core::history::RatePoint;
-use utilify_core::strip::{StripContent, StripRenderer};
+use utilify_core::strip::{Picture, StripContent, StripRenderer};
 
 struct Sheet {
     w: usize,
@@ -21,24 +19,25 @@ impl Sheet {
         }
     }
 
-    /// Composite `c` at (x, y), each of its pixels `zoom` sheet pixels.
-    fn strip(&mut self, c: &Canvas, x: usize, y: usize, zoom: usize, ink: [u8; 3], opacity: f32) {
-        for cy in 0..c.height as usize {
-            for cx in 0..c.width as usize {
-                let a = c.a[cy * c.width as usize + cx] as f32 / 255.0 * opacity;
-                if a == 0.0 {
-                    continue;
-                }
-                for dy in 0..zoom {
-                    for dx in 0..zoom {
-                        let (px, py) = (x + cx * zoom + dx, y + cy * zoom + dy);
-                        if px >= self.w || py >= self.h {
-                            continue;
-                        }
-                        let at = &mut self.rgb[(py * self.w + px) * 3..][..3];
-                        for k in 0..3 {
-                            at[k] = (at[k] as f32 * (1.0 - a) + ink[k] as f32 * a).round() as u8;
-                        }
+    /// Composite `p` at (x, y), each of its pixels `zoom` sheet pixels.
+    fn strip(&mut self, p: &Picture, x: usize, y: usize, zoom: usize, dark: bool) {
+        let mut rgba = Vec::new();
+        p.to_rgba(dark, 240, &mut rgba);
+        for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
+            if px[3] == 0 {
+                continue;
+            }
+            let (cx, cy) = (i % p.canvas.width as usize, i / p.canvas.width as usize);
+            for dy in 0..zoom {
+                for dx in 0..zoom {
+                    let (sx, sy) = (x + cx * zoom + dx, y + cy * zoom + dy);
+                    if sx >= self.w || sy >= self.h {
+                        continue;
+                    }
+                    let at = &mut self.rgb[(sy * self.w + sx) * 3..][..3];
+                    for k in 0..3 {
+                        // Premultiplied.
+                        at[k] = (at[k] as u32 * (255 - px[3] as u32) / 255) as u8 + px[k];
                     }
                 }
             }
@@ -46,75 +45,55 @@ impl Sheet {
     }
 }
 
-fn traffic(seed: u64, scale: f64, n: usize) -> Vec<RatePoint> {
-    let mut s = seed;
-    let mut rnd = || {
-        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        ((s >> 33) as f64) / (1u64 << 31) as f64
-    };
-    let mut v: f64 = 0.3;
-    (0..n)
-        .map(|i| {
-            v = (v + (rnd() - 0.5) * 0.35).clamp(0.02, 1.0);
-            let burst = if (i / 9) % 3 == 1 { 1.0 } else { 0.35 };
-            RatePoint {
-                down: v * burst * scale,
-                up: (0.15 + 0.5 * rnd() * (1.0 - v)) * scale * 0.5,
-            }
-        })
-        .collect()
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let out = std::env::args().nth(1).unwrap_or_else(|| "strip.png".into());
+    let out = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "strip.png".into());
     let mut r = StripRenderer::new();
 
-    let busy = traffic(7, 9.0e6, 60);
-    let states = vec![
+    let range = Some((1200.0, 5800.0));
+    let states = [
         StripContent {
-            points: busy.clone(),
             rates: Some((7.6e6, 21e3)),
             disk_used: Some(0.62),
-            awake: false,
             celsius: Some(Some(49.0)),
             rpm: Some(Some(1454.0)),
-            rpm_range: Some((1200.0, 5800.0)),
+            rpm_range: range,
+            ..Default::default()
         },
         StripContent {
-            points: traffic(3, 120.0e6, 60),
-            rates: Some((112.0e6, 4.2e6)),
-            disk_used: Some(0.91),
+            rates: Some((4.2e6, 112.0e6)),
+            disk_used: Some(1.0),
             awake: true,
-            celsius: Some(Some(93.0)),
+            celsius: Some(Some(100.0)),
             rpm: Some(Some(5120.0)),
-            rpm_range: Some((1200.0, 5800.0)),
+            rpm_range: range,
         },
+        // Idle.
         StripContent {
-            points: traffic(11, 9.0e3, 60),
-            rates: Some((3.0e3, 1.0e3)),
-            disk_used: Some(0.3),
-            awake: false,
+            rates: Some((0.0, 0.0)),
+            disk_used: Some(0.45),
             celsius: Some(Some(37.0)),
             rpm: Some(Some(0.0)),
-            rpm_range: Some((1200.0, 5800.0)),
+            rpm_range: range,
+            ..Default::default()
+        },
+        // The default settings.
+        StripContent {
+            rates: Some((1.0e3, 3.0e3)),
+            disk_used: Some(0.53),
+            ..Default::default()
         },
         StripContent {
-            points: busy[..14].to_vec(),
-            rates: Some((0.0, 0.0)),
-            disk_used: Some(0.62),
-            awake: false,
-            celsius: Some(None),
-            rpm: None,
-            rpm_range: None,
-        },
-        StripContent {
-            points: busy.clone(),
-            rates: None,
-            disk_used: Some(0.62),
+            disk_used: Some(0.08),
             awake: true,
-            celsius: None,
-            rpm: None,
-            rpm_range: None,
+            ..Default::default()
+        },
+        // Nothing read yet.
+        StripContent {
+            rates: Some((0.0, 0.0)),
+            celsius: Some(None),
+            ..Default::default()
         },
     ];
 
@@ -122,7 +101,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // at 2x (the same physical size); then all at actual 2x size.
     let zoom = 6;
     let row_h = 22 * zoom + 12;
-    let col_w = 112 * zoom;
+    let col_w = 78 * zoom;
     let rows = states.len() + 1;
     let (w, h) = (col_w * 2 + 16, rows * row_h + 96 + 16);
     let mut sheet = Sheet {
@@ -134,24 +113,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for row in 0..rows {
         let state = &states[row.saturating_sub(1)];
         let scale = if row == 0 { 2 } else { 1 };
-        let mut c = Canvas::default();
-        r.render(state, scale, &mut c);
-        for (col, bg, ink, opacity) in [(0, dark, [255u8; 3], 1.0), (1, light, [0u8; 3], 0.85)] {
+        let mut p = Picture::default();
+        r.render(state, scale, &mut p);
+        for (col, bg, is_dark) in [(0, dark, true), (1, light, false)] {
             let x = 8 + col * col_w;
             let y = 8 + row * row_h;
             sheet.rect(x, y, col_w - 8, row_h - 8, bg);
-            sheet.strip(&c, x + 12, y + 2, zoom / scale as usize, ink, opacity);
+            sheet.strip(&p, x + 12, y + 2, zoom / scale as usize, is_dark);
         }
     }
     let y = 8 + rows * row_h;
-    for (bg, ink, opacity, dy) in [(dark, [255u8; 3], 1.0, 0), (light, [0u8; 3], 0.85, 48)] {
+    for (bg, is_dark, dy) in [(dark, true, 0), (light, false, 48)] {
         sheet.rect(8, y + dy, w - 16, 48, bg);
         let mut x = 20;
         for state in &states {
-            let mut two = Canvas::default();
+            let mut two = Picture::default();
             r.render(state, 2, &mut two);
-            sheet.strip(&two, x, y + dy + 2, 1, ink, opacity);
-            x += two.width as usize + 40;
+            sheet.strip(&two, x, y + dy + 2, 1, is_dark);
+            x += two.canvas.width as usize + 40;
         }
     }
 

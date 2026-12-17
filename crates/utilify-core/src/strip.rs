@@ -1,15 +1,16 @@
 //! The menu-bar strip: temperature and fan speed with a level bar under
-//! each, the two rates, and a dithered graph of recent traffic over the
-//! storage bar.
+//! each, then the network speed over how full the startup disk is.
 //!
 //! ```text
 //!   49°   ▼ 7.6M
-//!  ██░░░             ▂▄▆█▆▄   recent download
-//!  1454   ▲  21K  ▂▄▆██████
-//!  █░░░░          ██████░░░   storage
+//!  ██░░░
+//!  1454   ●  62%
+//!  █░░░░
 //! ```
 //!
-//! Every bar reads the same way: solid is the value, dots are the rest.
+//! The network speed is download and upload added together. Its arrow and
+//! colour say which of the two is larger: green and down for download,
+//! yellow and up for upload. Everything else is in the menu bar's own ink.
 //!
 //! Drawn straight into a [`Canvas`] (no SVG, no image codec): a frame is a
 //! few thousand pixel writes. [`StripRenderer::render`] says whether the
@@ -20,15 +21,9 @@
 //! no room.
 
 use crate::dither::Canvas;
-use crate::history::RatePoint;
 
 /// The menu bar's thickness.
 pub const HEIGHT_PT: u32 = 22;
-/// Samples in the graph, one point wide each.
-pub const SLOTS: usize = 40;
-/// Below this peak the graph stays low, so idle chatter (a few KB/s)
-/// doesn't fill it.
-pub const MIN_PEAK: f64 = 16_000.0;
 
 /// Everything sits on the point grid, text included (its own 5×7 pixel
 /// face), so the strip is the same picture at 1× and 2× and has no soft
@@ -43,16 +38,21 @@ const BAR_H: i32 = 1;
 const AWAKE_W: i32 = 9;
 /// Room for `5775` or `100°`.
 const READOUT_W: i32 = 23;
-const ARROW_W: i32 = 5;
-/// Room for `120M`.
-const RATE_W: i32 = 23;
+/// The arrow, and the disk under it.
+const MARK_W: i32 = 5;
+/// Room for `120M` or `100%`.
+const VALUE_W: i32 = 23;
+const COLUMN_W: i32 = MARK_W + 1 + VALUE_W;
 const GAP: i32 = 6;
 
-/// The graph rises from `GRAPH_LINE` to at most `GRAPH_TOP`.
-const GRAPH_TOP: i32 = 1;
-const GRAPH_LINE: i32 = 17;
-const DISK_TOP: i32 = 19;
-const DISK_H: i32 = 2;
+/// Without level bars beside them, the speed and storage rows sit this much
+/// lower, which centres them in the menu bar.
+const NO_BARS_DROP: i32 = 2;
+/// The top of the storage row when it has the menu bar to itself.
+const ALONE_TOP: i32 = 8;
+
+/// A disk with a hole in the middle, in the same format as [`glyph`].
+const DISK: [u8; 5] = [0x0e, 0x1f, 0x1b, 0x1f, 0x0e];
 
 /// The temperatures a full and an empty gauge stand for.
 const COOL_C: f32 = 30.0;
@@ -61,11 +61,10 @@ const HOT_C: f32 = 100.0;
 /// What the strip shows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StripContent {
-    /// Recent rates, oldest first; the newest [`SLOTS`] are drawn.
-    pub points: Vec<RatePoint>,
-    /// Current (download, upload) in bytes/s; `None` hides the rates.
+    /// Current (download, upload) in bytes/s; `None` hides the speed.
     pub rates: Option<(f64, f64)>,
-    /// Occupied fraction of the startup volume; `None` hides the bar.
+    /// Occupied fraction of the startup volume; `None` is a value not read
+    /// yet (`--%`). Always shown, so the item never shrinks to nothing.
     pub disk_used: Option<f64>,
     /// A keep-awake session is running.
     pub awake: bool,
@@ -84,10 +83,7 @@ impl StripContent {
 
     /// Width in points.
     pub fn width_pt(&self) -> u32 {
-        let mut w = SLOTS as i32;
-        if self.rates.is_some() {
-            w += ARROW_W + 1 + RATE_W + GAP;
-        }
+        let mut w = COLUMN_W;
         if self.readout() {
             w += READOUT_W + GAP;
         }
@@ -114,16 +110,58 @@ pub fn rpm_text(rpm: Option<f32>) -> String {
     }
 }
 
-/// `18K`, `1.2M`, `120M`: at most four characters, so the rates stay in
-/// their column.
+/// Up to this many bytes/s a rate reads `0`.
+const IDLE: f64 = 500.0;
+
+/// `18K`, `1.2M`, `120M`: at most four characters, so a rate stays in its
+/// column.
 pub fn rate_text(bytes_per_sec: f64) -> String {
-    if bytes_per_sec < 500.0 {
+    if bytes_per_sec <= IDLE {
         // `0K` reads as "OK".
         return "0".into();
     }
     crate::format::rate_compact(bytes_per_sec)
         .trim_start()
         .to_string()
+}
+
+/// `62%`, or `--%` before the first reading.
+pub fn disk_text(used: Option<f64>) -> String {
+    match used {
+        Some(used) => format!("{:.0}%", (used.clamp(0.0, 1.0) * 100.0).round()),
+        None => "--%".into(),
+    }
+}
+
+/// The direction most of the traffic is going.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flow {
+    Down,
+    Up,
+}
+
+impl Flow {
+    /// `None` while there's too little traffic to put a number on.
+    pub fn of(down: f64, up: f64) -> Option<Self> {
+        if down + up <= IDLE {
+            None
+        } else if up > down {
+            Some(Flow::Up)
+        } else {
+            Some(Flow::Down)
+        }
+    }
+
+    /// Green for download, yellow for upload. Both are darker on a light
+    /// menu bar, where the bright ones would be hard to read.
+    pub fn color(self, dark: bool) -> [u8; 3] {
+        match (self, dark) {
+            (Flow::Down, true) => [48, 209, 88],
+            (Flow::Down, false) => [18, 112, 44],
+            (Flow::Up, true) => [255, 214, 10],
+            (Flow::Up, false) => [148, 88, 0],
+        }
+    }
 }
 
 /// How full the temperature gauge is.
@@ -137,20 +175,6 @@ pub fn rpm_level(rpm: f32, range: Option<(f32, f32)>) -> f32 {
         Some((min, max)) if max > min => ((rpm - min) / (max - min)).clamp(0.0, 1.0),
         _ => 0.0,
     }
-}
-
-/// Heights (0..=1) of the newest [`SLOTS`] download samples, oldest
-/// first, scaled to their peak (at least `min_peak`). Slots not yet sampled
-/// are `None`, so a fresh graph fills in from the right.
-pub fn columns(points: &[RatePoint], min_peak: f64) -> Vec<Option<f32>> {
-    let pts = &points[points.len().saturating_sub(SLOTS)..];
-    let peak = pts.iter().fold(min_peak, |m, p| m.max(p.down));
-    let mut out = vec![None; SLOTS - pts.len()];
-    out.extend(
-        pts.iter()
-            .map(|p| Some((p.down / peak).clamp(0.0, 1.0) as f32)),
-    );
-    out
 }
 
 /// The strip's typeface: 7 rows per glyph, most significant bit leftmost,
@@ -172,6 +196,7 @@ fn glyph(ch: char) -> (i32, [u8; 7]) {
         'G' => (5, [0x0e, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0e]),
         'T' => (5, [0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04]),
         '-' => (4, [0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00]),
+        '%' => (5, [0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03]),
         '.' => (1, [0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01]),
         '°' => (3, [0x02, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00]),
         _ => (3, [0; 7]),
@@ -182,6 +207,47 @@ fn glyph(ch: char) -> (i32, [u8; 7]) {
 pub fn text_width(text: &str) -> i32 {
     let n = text.chars().count() as i32;
     text.chars().map(|c| glyph(c).0).sum::<i32>() + (n - 1).max(0)
+}
+
+/// A drawn strip: one ink, but for the part of it in a colour.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Picture {
+    pub canvas: Canvas,
+    pub tint: Option<Tint>,
+}
+
+/// A rectangle of the canvas, in pixels, whose ink takes the flow's colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tint {
+    pub flow: Flow,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Picture {
+    /// Premultiplied RGBA for a dark menu bar (white ink) or a light one
+    /// (black ink).
+    pub fn to_rgba(&self, dark: bool, opacity: u8, out: &mut Vec<u8>) {
+        let ink = if dark { [255; 3] } else { [0; 3] };
+        self.canvas.to_rgba(ink, opacity, true, out);
+        let Some(t) = self.tint else { return };
+        let color = t.flow.color(dark);
+        let pixels = out.as_chunks_mut::<4>().0;
+        for row in pixels
+            .chunks_exact_mut(self.canvas.width as usize)
+            .skip(t.y as usize)
+            .take(t.h as usize)
+        {
+            for px in &mut row[t.x as usize..(t.x + t.w) as usize] {
+                let a = px[3] as u32;
+                for (v, c) in px.iter_mut().zip(color) {
+                    *v = (c as u32 * a / 255) as u8;
+                }
+            }
+        }
+    }
 }
 
 /// Draws strips. Keeps the last picture's buffer, so drawing doesn't
@@ -198,21 +264,23 @@ impl StripRenderer {
 
     /// Draw `content` at `scale` pixels per point into `out`. Returns
     /// whether `out` changed.
-    pub fn render(&mut self, content: &StripContent, scale: u32, out: &mut Canvas) -> bool {
+    pub fn render(&mut self, content: &StripContent, scale: u32, out: &mut Picture) -> bool {
         let scale = scale.max(1);
         let mut c = std::mem::take(&mut self.scratch);
         c.reset(content.width_pt() * scale, HEIGHT_PT * scale, scale);
-        draw(content, scale as i32, &mut c);
-        let changed = c != *out;
+        let tint = draw(content, scale as i32, &mut c);
+        let changed = c != out.canvas || tint != out.tint;
         if changed {
-            std::mem::swap(&mut c, out);
+            std::mem::swap(&mut c, &mut out.canvas);
+            out.tint = tint;
         }
         self.scratch = c;
         changed
     }
 }
 
-fn draw(content: &StripContent, u: i32, c: &mut Canvas) {
+/// Returns the part to colour, if any.
+fn draw(content: &StripContent, u: i32, c: &mut Canvas) -> Option<Tint> {
     let mut x = 0;
 
     if content.awake {
@@ -237,25 +305,47 @@ fn draw(content: &StripContent, u: i32, c: &mut Canvas) {
             let Some((text, level)) = item else { continue };
             text_right(c, &text, x + READOUT_W, ROW_TOP[row], u);
             let filled = level.map_or(0, |l| (l * READOUT_W as f32).round() as i32);
-            bar(c, x, ROW_TOP[row] + GLYPH_H + 2, READOUT_W, BAR_H, filled, u);
+            bar(
+                c,
+                x,
+                ROW_TOP[row] + GLYPH_H + 2,
+                READOUT_W,
+                BAR_H,
+                filled,
+                u,
+            );
         }
         x += READOUT_W + GAP;
     }
 
+    // Beside the readouts the rows line up with theirs.
+    let drop = if content.readout() { 0 } else { NO_BARS_DROP };
+    let right = x + COLUMN_W;
+
+    let mut tint = None;
     if let Some((down, up)) = content.rates {
-        let right = x + ARROW_W + 1 + RATE_W;
-        for (row, v, is_down) in [(0, down, true), (1, up, false)] {
-            arrow(c, x, ROW_TOP[row] + 2, u, is_down);
-            text_right(c, &rate_text(v), right, ROW_TOP[row], u);
+        let top = ROW_TOP[0] + drop;
+        text_right(c, &rate_text(down + up), right, top, u);
+        if let Some(flow) = Flow::of(down, up) {
+            arrow(c, x, top + 2, u, flow == Flow::Down);
+            tint = Some(Tint {
+                flow,
+                x: (x * u) as u32,
+                y: (top * u) as u32,
+                w: (COLUMN_W * u) as u32,
+                h: (GLYPH_H * u) as u32,
+            });
         }
-        x = right + GAP;
     }
 
-    graph(c, &columns(&content.points, MIN_PEAK), x, u);
-    if let Some(used) = content.disk_used {
-        let used = (used.clamp(0.0, 1.0) * SLOTS as f64).round() as i32;
-        bar(c, x, DISK_TOP, SLOTS as i32, DISK_H, used, u);
-    }
+    let top = if content.rates.is_none() && !content.readout() {
+        ALONE_TOP
+    } else {
+        ROW_TOP[1] + drop
+    };
+    bitmap(c, x, top + 1, MARK_W, &DISK, u);
+    text_right(c, &disk_text(content.disk_used), right, top, u);
+    tint
 }
 
 /// Text ending at point `right`, its top at point `top`.
@@ -263,14 +353,19 @@ fn text_right(c: &mut Canvas, text: &str, right: i32, top: i32, u: i32) {
     let mut x = right - text_width(text);
     for ch in text.chars() {
         let (w, rows) = glyph(ch);
-        for (row, bits) in rows.iter().enumerate() {
-            for col in 0..w {
-                if bits >> (w - 1 - col) & 1 == 1 {
-                    c.fill((x + col) * u, (top + row as i32) * u, u, u);
-                }
+        bitmap(c, x, top, w, &rows, u);
+        x += w + 1;
+    }
+}
+
+/// Rows of `w` points from point (`x`, `y`), as [`glyph`] gives them.
+fn bitmap(c: &mut Canvas, x: i32, y: i32, w: i32, rows: &[u8], u: i32) {
+    for (row, bits) in rows.iter().enumerate() {
+        for col in 0..w {
+            if bits >> (w - 1 - col) & 1 == 1 {
+                c.fill((x + col) * u, (y + row as i32) * u, u, u);
             }
         }
-        x += w + 1;
     }
 }
 
@@ -295,45 +390,12 @@ fn arrow(c: &mut Canvas, x: i32, y: i32, u: i32, down: bool) {
     }
 }
 
-/// The traffic graph from point `x`: an area rising from the line, a solid
-/// outline over dots that thin towards the line.
-fn graph(c: &mut Canvas, columns: &[Option<f32>], x: i32, u: i32) {
-    let full = GRAPH_LINE - GRAPH_TOP;
-    let mut last: Option<i32> = None;
-    for (i, col) in columns.iter().enumerate() {
-        let cx = (x + i as i32) * u;
-        let Some(down) = *col else {
-            // Not sampled yet: a dotted line, so the graph reads as a graph.
-            if i % 2 == 0 {
-                c.fill(cx, (GRAPH_LINE - 1) * u, u, u);
-            }
-            last = None;
-            continue;
-        };
-        let h = ((down * full as f32).round() as i32).max(1);
-        c.shade_with(cx, (GRAPH_LINE - h) * u, u, h * u, |_, py| {
-            let above = h - py / u;
-            0.3 + 0.45 * above as f32 / full as f32
-        });
-        // The outline: this column's top, joined to the last column's.
-        let from = last.map_or(h, |l| l.max(h));
-        let run = last.map_or(1, |l| (l - h).abs().max(1));
-        c.fill(cx, (GRAPH_LINE - from) * u, u, run * u);
-        last = Some(h);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn p(down: f64, up: f64) -> RatePoint {
-        RatePoint { down, up }
-    }
-
     fn full() -> StripContent {
         StripContent {
-            points: (0..60).map(|i| p(i as f64 * 1e5, 2e5)).collect(),
             rates: Some((7.6e6, 21e3)),
             disk_used: Some(0.6),
             awake: true,
@@ -344,30 +406,16 @@ mod tests {
     }
 
     #[test]
-    fn columns_are_right_aligned_and_share_a_peak() {
-        let c = columns(&[p(50.0, 0.0), p(100.0, 900.0)], 1.0);
-        assert_eq!(c.len(), SLOTS);
-        assert!(c[..SLOTS - 2].iter().all(Option::is_none));
-        // Upload doesn't count towards the scale.
-        assert_eq!(c[SLOTS - 2], Some(0.5));
-        assert_eq!(c[SLOTS - 1], Some(1.0));
-        // Quiet traffic stays low.
-        let quiet = columns(&[p(1_600.0, 0.0)], MIN_PEAK);
-        assert_eq!(quiet[SLOTS - 1], Some(0.1));
-        // Only the newest SLOTS count.
-        let many: Vec<_> = (0..SLOTS + 5).map(|i| p(i as f64, 0.0)).collect();
-        assert!(columns(&many, 1.0).iter().all(Option::is_some));
-    }
-
-    #[test]
     fn parts_take_room_only_when_shown() {
         let bare = StripContent::default();
-        assert_eq!(bare.width_pt(), SLOTS as u32);
+        // Storage always shows, so there's always something to click.
+        assert_eq!(bare.width_pt(), COLUMN_W as u32);
+        // The speed sits over it and needs no more room.
         let rates = StripContent {
             rates: Some((0.0, 0.0)),
             ..Default::default()
         };
-        assert!(rates.width_pt() > bare.width_pt());
+        assert_eq!(rates.width_pt(), bare.width_pt());
         assert!(full().width_pt() > rates.width_pt());
         // Either readout alone takes the same room as both.
         let temp = StripContent {
@@ -383,6 +431,19 @@ mod tests {
     }
 
     #[test]
+    fn the_flow_is_the_larger_direction() {
+        assert_eq!(Flow::of(7.6e6, 21e3), Some(Flow::Down));
+        assert_eq!(Flow::of(21e3, 7.6e6), Some(Flow::Up));
+        assert_eq!(Flow::of(1e6, 1e6), Some(Flow::Down));
+        // No colour on a number that reads 0, however it's split.
+        assert_eq!(Flow::of(0.0, 0.0), None);
+        assert_eq!(Flow::of(100.0, 400.0), None);
+        assert_eq!(rate_text(500.0), "0");
+        assert_eq!(Flow::of(301.0, 200.0), Some(Flow::Down));
+        assert_eq!(rate_text(501.0), "1K");
+    }
+
+    #[test]
     fn readouts_and_rates_are_short() {
         assert_eq!(temp_text(Some(53.6)), "54°");
         assert_eq!(temp_text(None), "--°");
@@ -394,7 +455,11 @@ mod tests {
         assert_eq!(rate_text(120_000_000.0), "120M");
         // The widest texts fit their columns.
         assert!(text_width("5775") <= READOUT_W && text_width("100°") <= READOUT_W);
-        assert!(text_width("120M") <= RATE_W && text_width("9.9M") <= RATE_W);
+        assert!(text_width("120M") <= VALUE_W && text_width("9.9M") <= VALUE_W);
+        assert_eq!(disk_text(Some(0.534)), "53%");
+        assert_eq!(disk_text(Some(1.2)), "100%");
+        assert_eq!(disk_text(None), "--%");
+        assert!(text_width("100%") <= VALUE_W && text_width("--%") <= VALUE_W);
         assert_eq!(temp_level(30.0), 0.0);
         assert_eq!(temp_level(65.0), 0.5);
         assert_eq!(temp_level(140.0), 1.0);
@@ -406,14 +471,23 @@ mod tests {
     fn renders_at_both_scales_and_reports_changes() {
         let mut r = StripRenderer::new();
         let content = full();
-        let mut one = Canvas::default();
+        let mut one = Picture::default();
         assert!(r.render(&content, 1, &mut one));
-        assert_eq!((one.width, one.height), (content.width_pt(), HEIGHT_PT));
-        assert!(!r.render(&content, 1, &mut one), "same content, same picture");
-        let mut two = Canvas::default();
+        assert_eq!(
+            (one.canvas.width, one.canvas.height),
+            (content.width_pt(), HEIGHT_PT)
+        );
+        assert!(
+            !r.render(&content, 1, &mut one),
+            "same content, same picture"
+        );
+        let mut two = Picture::default();
         assert!(r.render(&content, 2, &mut two));
-        assert_eq!((two.width, two.height), (one.width * 2, one.height * 2));
-        let ink = |c: &Canvas| c.a.iter().filter(|&&v| v == 255).count();
+        assert_eq!(
+            (two.canvas.width, two.canvas.height),
+            (one.canvas.width * 2, one.canvas.height * 2)
+        );
+        let ink = |p: &Picture| p.canvas.a.iter().filter(|&&v| v == 255).count();
         assert_eq!(ink(&two), ink(&one) * 4, "2x is 1x with doubled pixels");
 
         let mut other = content.clone();
@@ -422,25 +496,35 @@ mod tests {
     }
 
     #[test]
-    fn the_storage_bar_fills_with_use() {
+    fn only_the_speed_is_coloured() {
         let mut r = StripRenderer::new();
-        let mut bar = |used: f64| {
-            let mut c = Canvas::default();
-            r.render(
-                &StripContent {
-                    disk_used: Some(used),
-                    ..Default::default()
-                },
-                1,
-                &mut c,
-            );
-            let row = DISK_TOP as usize * c.width as usize;
-            c.a[row..row + c.width as usize]
-                .iter()
-                .take_while(|&&v| v == 255)
-                .count()
+        // The colours in the picture, and the rows the tinted ones are on.
+        let mut look = |rates, dark| {
+            let mut p = Picture::default();
+            r.render(&StripContent { rates, ..full() }, 2, &mut p);
+            let mut rgba = Vec::new();
+            p.to_rgba(dark, 255, &mut rgba);
+            let plain = if dark { [255; 3] } else { [0; 3] };
+            let mut tinted = Vec::new();
+            for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
+                let [cr, cg, cb, a] = *px;
+                if a > 0 && [cr, cg, cb] != plain {
+                    tinted.push(([cr, cg, cb], i as i32 / p.canvas.width as i32));
+                }
+            }
+            tinted
         };
-        assert!(bar(0.5) >= SLOTS / 2);
-        assert_eq!(bar(1.0), SLOTS);
+        for dark in [true, false] {
+            for (rates, flow) in [((7.6e6, 21e3), Flow::Down), ((21e3, 7.6e6), Flow::Up)] {
+                let tinted = look(Some(rates), dark);
+                assert!(!tinted.is_empty());
+                for (color, row) in tinted {
+                    assert_eq!(color, flow.color(dark));
+                    assert!(row < GLYPH_H * 2, "storage keeps the plain ink");
+                }
+            }
+            assert!(look(Some((0.0, 0.0)), dark).is_empty());
+            assert!(look(None, dark).is_empty());
+        }
     }
 }
