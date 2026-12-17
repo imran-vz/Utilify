@@ -48,19 +48,28 @@ fn every_instrument_has_a_place_in_every_layout() {
 }
 
 #[test]
-fn number_keys_walk_the_grid_order() {
-    assert_eq!(Panel::for_digit('0'), Some(Panel::Overview));
-    assert_eq!(Panel::for_digit('1'), Some(Panel::Network));
-    assert_eq!(Panel::for_digit('2'), Some(Panel::Fans));
-    assert_eq!(Panel::for_digit('3'), Some(Panel::Storage));
-    assert_eq!(Panel::for_digit('4'), Some(Panel::Awake));
-    assert_eq!(Panel::for_digit('5'), Some(Panel::Settings));
-    assert_eq!(Panel::for_digit('6'), None);
+fn every_panel_has_its_key() {
+    assert_eq!(Panel::for_key('0'), Some(Panel::Overview));
+    assert_eq!(Panel::for_key('1'), Some(Panel::Network));
+    assert_eq!(Panel::for_key('2'), Some(Panel::Fans));
+    assert_eq!(Panel::for_key('3'), Some(Panel::Storage));
+    assert_eq!(Panel::for_key('4'), Some(Panel::Awake));
+    assert_eq!(Panel::for_key('5'), Some(Panel::Settings));
+    assert_eq!(Panel::for_key('6'), None);
+    assert_eq!(Panel::for_key('d'), Some(Panel::Downloads));
+    assert_eq!(Panel::for_key('D'), Some(Panel::Downloads));
     assert_eq!(Panel::Settings.step(true), Panel::Overview);
     assert_eq!(Panel::Overview.step(false), Panel::Settings);
     for inst in Inst::ALL {
-        assert_eq!(Panel::for_digit(inst.digit()), Some(inst.panel()));
+        assert_eq!(Panel::for_key(inst.cap()), Some(inst.panel()));
     }
+    // Next and previous come by every panel once.
+    let mut at = Panel::Overview;
+    let mut seen = std::collections::HashSet::new();
+    while seen.insert(at) {
+        at = at.step(true);
+    }
+    assert_eq!(seen.len(), Panel::ALL.len());
 }
 
 #[test]
@@ -104,6 +113,86 @@ fn number_keys_jump_and_the_system_panel_opens() {
     assert_eq!(rt.state.panel, Panel::Overview);
     click(&mut rt, "open-system");
     assert_eq!(rt.state.panel, Panel::Settings);
+}
+
+#[test]
+fn rects_do_not_overlap() {
+    for panel in Panel::ALL {
+        let rects: Vec<[f32; 4]> = Inst::ALL.iter().map(|i| i.place(panel).0).collect();
+        for (i, a) in rects.iter().enumerate() {
+            for b in &rects[i + 1..] {
+                let apart = a[0] + a[2] <= b[0]
+                    || b[0] + b[2] <= a[0]
+                    || a[1] + a[3] <= b[1]
+                    || b[1] + b[3] <= a[1];
+                assert!(apart, "{panel:?}: {a:?} {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn links_go_in_by_shortcut_and_paste() {
+    let mut rt = deck();
+    press(&mut rt, Key::Text("d".into()));
+    assert_eq!(rt.state.panel, Panel::Downloads);
+    assert!(!rt.state.ui.link.focused, "D is for looking");
+    press(&mut rt, Key::Text("1".into()));
+    assert_eq!(rt.state.panel, Panel::Network);
+
+    // ⌘D goes to the field, and digits typed there stay there.
+    press(&mut rt, Key::Command('d'));
+    assert_eq!(rt.state.panel, Panel::Downloads);
+    rt.frame(1.0 / 60.0);
+    press(&mut rt, Key::Text("1".into()));
+    assert_eq!(rt.state.panel, Panel::Downloads);
+    assert_eq!(rt.state.ui.link.text, "1");
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        rt.state.ui.link_hint.as_deref(),
+        Some("That doesn't look like a link")
+    );
+    assert_eq!(rt.state.ui.link.text, "1", "kept, to be fixed");
+    press(&mut rt, Key::Escape);
+    press(&mut rt, Key::Escape);
+    assert_eq!(rt.state.panel, Panel::Overview);
+
+    // ⌘V from anywhere fills the field in; Return starts it.
+    rt.paste("have a look: https://example.com/a.zip");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.panel, Panel::Downloads);
+    assert_eq!(rt.state.ui.link.text, "https://example.com/a.zip");
+    rt.frame(1.0 / 60.0);
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.ui.link.text, "");
+    assert_eq!(rt.state.ui.link_hint, None);
+
+    click(&mut rt, "rail/home");
+    rt.paste("no link in here");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.panel, Panel::Overview);
+    assert!(rt.state.ui.toast.is_some());
+}
+
+#[test]
+fn progress_lands_without_the_view_running() {
+    let mut rt = deck();
+    press(&mut rt, Key::Text("d".into()));
+    // Until the zoom has landed and its view has settled.
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    let same = rt.state.snap.clone();
+    rt.update_if(move |d, _| d.set_snapshot(same));
+    let mut next = (*rt.state.snap).clone();
+    let mut list = (*next.downloads).clone();
+    list.list[0].done += 90_000_000;
+    list.list[0].pieces[0].1 += 90_000_000;
+    let caption = format!("{} of", utilify_core::format::bytes(list.list[0].done));
+    next.downloads = Arc::new(list);
+    let viewed = rt.update_if(move |d, _| d.set_snapshot(Arc::new(next)));
+    assert!(!viewed, "the view had nothing new to build");
+    assert!(rt.state.texts.get("dl/1/caption").starts_with(&caption));
 }
 
 #[test]
@@ -334,7 +423,7 @@ fn bench() {
         if let Some(p) = std::env::var("UTILIFY_BENCH_PANEL")
             .ok()
             .and_then(|s| s.chars().next())
-            .and_then(Panel::for_digit)
+            .and_then(Panel::for_key)
         {
             rt.update(move |d, _| d.show(p));
             for _ in 0..60 {

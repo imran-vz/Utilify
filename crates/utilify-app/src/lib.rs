@@ -26,6 +26,7 @@ use crate::deck::{Deck, Panel};
 use crate::engine::{Engine, Model, Problem};
 use crate::status::{MenuAction, StatusItem};
 use rune::{AppHandle, TrayEvent, WindowOptions};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use utilify_core::awake::{Activation, Mode};
@@ -41,6 +42,9 @@ pub struct Shell {
     /// The apps offered under "While App Is Running" when the menu last
     /// opened, for their names.
     apps: Mutex<Vec<system::RunningApp>>,
+    /// A dialog of ours has the focus, so losing it doesn't put the deck
+    /// away.
+    held: AtomicBool,
 }
 
 static SHELL: OnceLock<Shell> = OnceLock::new();
@@ -172,6 +176,7 @@ impl Shell {
                     m.update_fan_settings(|s, _| s.active = active);
                 }
             }),
+            MenuAction::OpenDownloads => self.open(Some(Panel::Downloads)),
             MenuAction::OpenAwakeTab => self.open(Some(Panel::Awake)),
             MenuAction::StartAwake(mode) => {
                 let subject = match mode {
@@ -275,6 +280,7 @@ pub fn run() {
             if !focused
                 && !pinned()
                 && let Some(shell) = shell()
+                && !shell.held.load(Ordering::Relaxed)
             {
                 shell.close();
             }
@@ -282,7 +288,7 @@ pub fn run() {
         .on_quit(|_, _| {
             control::stop();
             if let Some(shell) = shell() {
-                shell.engine.shutdown(Duration::from_secs(2));
+                shell.engine.shutdown(Duration::from_secs(4));
             }
             // Warnings about the fans or the session no longer apply.
             for tag in Model::alert_tags() {
@@ -308,6 +314,7 @@ pub fn run() {
         status,
         closed_at: Mutex::new(None),
         apps: Mutex::new(Vec::new()),
+        held: AtomicBool::new(false),
     });
     let shell = shell().expect("just set");
 
@@ -323,9 +330,16 @@ pub fn run() {
     app.run();
 }
 
+/// Keep the deck open while a dialog of ours has the focus.
+pub fn hold_open(on: bool) {
+    if let Some(shell) = shell() {
+        shell.held.store(on, Ordering::Relaxed);
+    }
+}
+
 /// Debug builds: UTILIFY_DEV_OPEN_DECK opens the deck at launch, for
 /// checking it without clicking the status item; UTILIFY_DEV_PANEL picks
-/// the panel (overview, network, storage, awake, fans, settings);
+/// the panel (overview, network, storage, awake, fans, downloads, settings);
 /// UTILIFY_DEV_SPEED_TEST starts a speed test; UTILIFY_DEV_AWAKE a
 /// 30-minute keep-awake session; UTILIFY_DEV_PIN keeps the deck open when
 /// focus moves away. UTILIFY_DEV_QUIT_AFTER=<secs> quits through the normal
@@ -408,11 +422,35 @@ fn handle_notification(tag: &str, action: Option<&str>) {
             m.start_keep_awake(Mode::For(more), Activation::Manual, None);
         }),
         Some(a::ACTION_OPEN_FANS) => shell.open(Some(Panel::Fans)),
+        Some(engine::ACTION_REVEAL) => {
+            let id = download_id(tag);
+            shell.engine.run(move |m| {
+                let Some(d) = id.and_then(|id| m.downloads().get(id).cloned()) else {
+                    return;
+                };
+                if let Err(e) = rune::reveal_path(d.path()) {
+                    log::warn!("Showing a download failed: {e}");
+                }
+            });
+        }
+        Some(engine::ACTION_RETRY) => {
+            let id = download_id(tag);
+            shell.engine.run(move |m| {
+                if id.is_some() {
+                    m.with_downloads(|s| s.resume(id));
+                }
+            });
+        }
         _ => shell.open(Some(panel_for_notification(kind, tag))),
     }
 }
 
-/// The panel a notification is about: by its [`AlertKind`], or for the two
+/// The download a notification is about.
+fn download_id(tag: &str) -> Option<u64> {
+    tag.strip_prefix(engine::DOWNLOAD_TAG)?.parse().ok()
+}
+
+/// The panel a notification is about: by its [`AlertKind`], or for those
 /// the app posts itself, by tag.
 ///
 /// [`AlertKind`]: utilify_core::alerts::AlertKind
@@ -432,6 +470,7 @@ fn panel_for_notification(kind: Option<utilify_core::alerts::AlertKind>, tag: &s
         None => match tag {
             "awake-ended" => Panel::Awake,
             "speed-test" => Panel::Network,
+            _ if download_id(tag).is_some() => Panel::Downloads,
             _ => Panel::Overview,
         },
     }

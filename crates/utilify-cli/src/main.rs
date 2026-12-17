@@ -9,10 +9,13 @@ mod term;
 mod view;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use std::collections::BTreeMap;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use term::{Color, Paint};
+use utilify_core::downloads::Opt;
 use utilify_core::fans::Control;
 use utilify_core::ipc::{self, Client, ClientError, Request, Response, Snapshot, SpeedTestState};
 use utilify_core::settings::{self, Settings};
@@ -45,7 +48,7 @@ enum Command {
         #[arg(short, long)]
         watch: bool,
     },
-    /// A live view of the deck's panels (keys 1–6 switch tabs, q quits).
+    /// A live view of the deck's panels (keys 1–7 switch tabs, q quits).
     Watch {
         #[arg(value_enum, default_value_t = Tab::Overview)]
         tab: Tab,
@@ -84,6 +87,21 @@ enum Command {
     },
     /// Every temperature sensor.
     Sensors,
+    /// Download files over several connections at once.
+    #[command(
+        visible_alias = "download",
+        after_help = "Examples:\n  utilifyctl downloads add https://example.com/big.iso\n  \
+                      utilifyctl downloads add -x 16 --limit 5M https://example.com/big.iso\n  \
+                      utilifyctl downloads use fastest\n  \
+                      utilifyctl downloads set connections 8\n  \
+                      utilifyctl downloads save Mine"
+    )]
+    Downloads {
+        #[command(subcommand)]
+        action: Option<DownloadsAction>,
+        #[arg(short, long)]
+        watch: bool,
+    },
     /// List, read or change settings.
     Settings {
         #[command(subcommand)]
@@ -197,6 +215,77 @@ enum FansAction {
 }
 
 #[derive(Subcommand)]
+enum DownloadsAction {
+    /// Start downloading one or more http or https links.
+    ///
+    /// The options here count for these downloads only. Anything left out
+    /// comes from the preset in use.
+    Add {
+        #[arg(required = true, value_name = "URL")]
+        urls: Vec<String>,
+        /// Connections for each file, 1 to 16.
+        #[arg(short = 'x', long, value_name = "N")]
+        connections: Option<String>,
+        /// Don't cut pieces smaller than this, like 5M.
+        #[arg(short = 'k', long, value_name = "SIZE")]
+        min_split: Option<String>,
+        /// The most each file may take, like 500K or 5M a second, or none.
+        #[arg(long, value_name = "RATE")]
+        limit: Option<String>,
+        /// Attempts in a row that may fail before it gives up.
+        #[arg(long, value_name = "N")]
+        tries: Option<String>,
+        /// How long to wait on a silent connection, like 30s.
+        #[arg(long, value_name = "TIME")]
+        timeout: Option<String>,
+        /// Use this preset instead of the one in use.
+        #[arg(short, long, value_name = "NAME")]
+        preset: Option<String>,
+        /// The folder to save in, made if it isn't there.
+        #[arg(short, long, value_name = "FOLDER")]
+        dir: Option<PathBuf>,
+        /// The name to save it under, for a single link.
+        #[arg(short, long, value_name = "FILE")]
+        out: Option<String>,
+    },
+    /// Pause one, by its number, or all of them.
+    Pause { id: Option<u64> },
+    /// Resume one, or all the paused ones. With a number it also retries a
+    /// failed one.
+    Resume { id: Option<u64> },
+    /// Stop one and take it off the list. A finished file stays on disk.
+    #[command(visible_alias = "remove")]
+    Cancel { id: u64 },
+    /// Take the finished ones off the list. The files stay.
+    Clear,
+    /// The presets and their options.
+    Presets,
+    /// Switch to a preset. Changes made on top of it come back with it.
+    Use { preset: String },
+    /// Change an option on top of the preset in use.
+    #[command(after_help = "Options:\n  connections  for each file, 1 to 16\n  \
+                      min-split    the smallest piece, 1M to 1G\n  \
+                      files        how many download at once, 1 to 10\n  \
+                      limit        for each file, 100K to 100M a second, or none\n  \
+                      tries        1 to 50\n  \
+                      timeout      10s to 5m")]
+    Set { option: String, value: String },
+    /// Drop the changes on top of the preset in use.
+    Reset,
+    /// Save the options in use as a preset of your own.
+    Save { name: String },
+    /// Delete a preset of your own.
+    Delete { name: String },
+    /// Show or change the folder files are saved in.
+    Folder {
+        path: Option<PathBuf>,
+        /// Go back to your Downloads folder.
+        #[arg(long, conflicts_with = "path")]
+        default: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum SettingsAction {
     /// Every setting with its value and key (the default).
     List,
@@ -248,16 +337,18 @@ enum Tab {
     Storage,
     Awake,
     Fans,
+    Downloads,
     Health,
 }
 
 impl Tab {
-    const ALL: [Tab; 6] = [
+    const ALL: [Tab; 7] = [
         Tab::Overview,
         Tab::Network,
         Tab::Storage,
         Tab::Awake,
         Tab::Fans,
+        Tab::Downloads,
         Tab::Health,
     ];
 
@@ -268,6 +359,7 @@ impl Tab {
             Tab::Storage => "Storage",
             Tab::Awake => "Awake",
             Tab::Fans => "Fans",
+            Tab::Downloads => "Downloads",
             Tab::Health => "Health",
         }
     }
@@ -284,6 +376,7 @@ enum DashboardTab {
     Storage,
     Awake,
     Fans,
+    Downloads,
     Settings,
 }
 
@@ -477,6 +570,19 @@ fn clean_snapshot(s: &mut Snapshot) {
         c(&mut x.name);
         c(&mut x.group);
     }
+    let d = &mut s.downloads;
+    c(&mut d.preset);
+    d.folder = term::clean(&d.folder.to_string_lossy()).into();
+    for p in &mut d.presets {
+        c(&mut p.name);
+    }
+    for x in &mut d.list {
+        c(&mut x.name);
+        c(&mut x.url);
+        x.folder = term::clean(&x.folder.to_string_lossy()).into();
+        x.error.as_mut().map(c);
+        x.note.as_mut().map(c);
+    }
     for p in &mut s.problems {
         c(&mut p.title);
         c(&mut p.detail);
@@ -559,6 +665,7 @@ fn run(command: Command, ctx: &mut Ctx) -> Result<()> {
             }
             Ok(())
         }
+        Command::Downloads { action, watch } => downloads(ctx, action, watch),
         Command::Settings { action } => settings_cmd(ctx, action.unwrap_or(SettingsAction::List)),
         Command::Health { action } => health(ctx, action),
         Command::Problems { action } => match action {
@@ -631,6 +738,7 @@ fn run(command: Command, ctx: &mut Ctx) -> Result<()> {
                     DashboardTab::Storage => "storage",
                     DashboardTab::Awake => "awake",
                     DashboardTab::Fans => "fans",
+                    DashboardTab::Downloads => "downloads",
                     DashboardTab::Settings => "settings",
                 }
                 .to_string()
@@ -724,6 +832,7 @@ fn show(ctx: &mut Ctx, tab: Tab, watch: bool) -> Result<()> {
                 "launch_at_login": s.launch_at_login,
             })),
             Tab::Fans => ctx.print_json(&s.fans),
+            Tab::Downloads => ctx.print_json(&s.downloads),
             Tab::Health => ctx.print_json(serde_json::json!({
                 "health": s.health, "problems": s.problems
             })),
@@ -741,6 +850,7 @@ fn render(tab: Tab, c: &view::Ctx, s: &Snapshot) -> Vec<String> {
         Tab::Storage => view::storage(c, s),
         Tab::Awake => view::awake(c, s),
         Tab::Fans => view::fans(c, s),
+        Tab::Downloads => view::downloads(c, s),
         Tab::Health => view::health(c, s),
     }
 }
@@ -810,7 +920,7 @@ fn live(ctx: &mut Ctx, mut tab: Tab) -> Result<()> {
         }
         // Footer on the last row.
         let footer = ctx.paint.dim(format!(
-            "1–6 or ←/→ switch tabs · r refresh · q quit · every {}",
+            "1–7 or ←/→ switch tabs · r refresh · q quit · every {}",
             utilify_core::format::interval(interval.as_millis() as u64)
         ));
         let room = rows.saturating_sub(1);
@@ -833,7 +943,7 @@ fn live(ctx: &mut Ctx, mut tab: Tab) -> Result<()> {
         if let Some(key) = screen.key(wait) {
             match key {
                 b'q' | b'Q' | 0x1b | 0x04 => break,
-                b'1'..=b'6' => tab = Tab::ALL[(key - b'1') as usize],
+                b'1'..=b'7' => tab = Tab::ALL[(key - b'1') as usize],
                 b'\t' | b'l' => tab = Tab::ALL[(tab.index() + 1) % Tab::ALL.len()],
                 term::KEY_BACK | b'h' => {
                     tab = Tab::ALL[(tab.index() + Tab::ALL.len() - 1) % Tab::ALL.len()]
@@ -1119,6 +1229,102 @@ fn fans(ctx: &mut Ctx, action: Option<FansAction>, watch: bool) -> Result<()> {
     }
 }
 
+fn downloads(ctx: &mut Ctx, action: Option<DownloadsAction>, watch: bool) -> Result<()> {
+    let Some(action) = action else {
+        return show(ctx, Tab::Downloads, watch);
+    };
+    let request = match action {
+        DownloadsAction::Add {
+            urls,
+            connections,
+            min_split,
+            limit,
+            tries,
+            timeout,
+            preset,
+            dir,
+            out,
+        } => {
+            if out.is_some() && urls.len() > 1 {
+                return Err(Fail::Message(
+                    "--out names one file; add the links one at a time to name each".into(),
+                ));
+            }
+            let mut options = BTreeMap::new();
+            for (opt, text) in [
+                (Opt::Connections, connections),
+                (Opt::MinSplit, min_split),
+                (Opt::Limit, limit),
+                (Opt::Tries, tries),
+                (Opt::Timeout, timeout),
+            ] {
+                if let Some(text) = text {
+                    options.insert(opt, opt.parse(&text)?);
+                }
+            }
+            Request::DownloadAdd {
+                urls,
+                dir: dir.as_deref().map(full_path).transpose()?,
+                name: out,
+                preset,
+                options,
+            }
+        }
+        DownloadsAction::Pause { id } => Request::DownloadPause { id },
+        DownloadsAction::Resume { id } => Request::DownloadResume { id },
+        DownloadsAction::Cancel { id } => Request::DownloadRemove { id },
+        DownloadsAction::Clear => Request::DownloadClear,
+        DownloadsAction::Presets => {
+            let s = ctx.snapshot(false, false)?;
+            if ctx.json {
+                ctx.print_json(&s.downloads.presets);
+            } else {
+                ctx.print(view::download_presets(&ctx.view(), &display(s)));
+            }
+            return Ok(());
+        }
+        DownloadsAction::Use { preset } => Request::DownloadPreset { name: preset },
+        DownloadsAction::Set { option, value } => {
+            let Some(option) = Opt::parse_key(&option) else {
+                return Err(Fail::Message(format!(
+                    "no download option called \"{option}\"; use one of {}",
+                    Opt::ALL.map(Opt::key).join(", ")
+                )));
+            };
+            Request::DownloadSet {
+                option,
+                value: option.parse(&value)?,
+            }
+        }
+        DownloadsAction::Reset => Request::DownloadReset,
+        DownloadsAction::Save { name } => Request::DownloadSavePreset { name },
+        DownloadsAction::Delete { name } => Request::DownloadDeletePreset { name },
+        DownloadsAction::Folder {
+            path: None,
+            default: false,
+        } => {
+            let folder = ctx.snapshot(false, false)?.downloads.folder;
+            if ctx.json {
+                ctx.print_json(serde_json::json!({ "folder": folder }));
+            } else {
+                println!("{}", term::clean(&folder.to_string_lossy()));
+            }
+            return Ok(());
+        }
+        DownloadsAction::Folder { path, .. } => Request::DownloadFolder {
+            dir: path.as_deref().map(full_path).transpose()?,
+        },
+    };
+    ctx.act(request)
+}
+
+/// `path` from the root: the app doesn't share this shell's folder.
+fn full_path(path: &Path) -> Result<PathBuf> {
+    path.canonicalize()
+        .or_else(|_| std::path::absolute(path))
+        .map_err(|e| Fail::Message(format!("{}: {e}", path.display())))
+}
+
 fn health(ctx: &mut Ctx, action: Option<HealthAction>) -> Result<()> {
     if let Some(HealthAction::Fix { id }) = action {
         return ctx.act(Request::HealthFix { id });
@@ -1308,4 +1514,31 @@ fn offline_note(ctx: &Ctx) {
 
 fn no_such_setting(key: &str) -> String {
     format!("no setting called \"{key}\" (`utilifyctl settings` lists them)")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_commands_are_well_formed() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn every_tab_has_a_key() {
+        for (i, tab) in Tab::ALL.into_iter().enumerate() {
+            assert_eq!(tab.index(), i);
+        }
+        assert_eq!(Tab::ALL.len(), 7, "the live view takes 1 to 7");
+    }
+
+    #[test]
+    fn relative_folders_become_full_paths() {
+        let full = |p: &str| full_path(Path::new(p)).ok().unwrap();
+        assert!(full(".").is_absolute());
+        assert!(full("not/there/yet").ends_with("not/there/yet"));
+        assert!(full("not/there/yet").is_absolute());
+    }
 }

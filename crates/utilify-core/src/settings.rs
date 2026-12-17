@@ -61,6 +61,8 @@ pub struct Settings {
     pub notify_offline: bool,
     /// A speed test finished (the app posts this one itself).
     pub notify_speed_test: bool,
+    /// A download finished or gave up (the app posts this one itself).
+    pub notify_download: bool,
     /// "Low battery" for [`Settings::notify_low_battery_awake`], in percent.
     pub low_battery_pct: u8,
 }
@@ -93,6 +95,7 @@ impl Default for Settings {
             notify_foreign_fans: true,
             notify_offline: false,
             notify_speed_test: true,
+            notify_download: true,
             low_battery_pct: 20,
         }
     }
@@ -342,6 +345,7 @@ pub const FIELDS: &[Field] = {
         ),
         field("notify_offline", NOTIFY, "Network offline", Bool),
         field("notify_speed_test", NOTIFY, "Speed test finished", Bool),
+        field("notify_download", NOTIFY, "Download finished", Bool),
     ]
 };
 
@@ -558,6 +562,7 @@ pub(crate) mod tests {
             notify_foreign_fans: false,
             notify_offline: true,
             notify_speed_test: false,
+            notify_download: false,
             low_battery_pct: 30,
         };
         save(&path, &s).unwrap();

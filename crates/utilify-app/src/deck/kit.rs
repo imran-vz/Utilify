@@ -70,7 +70,10 @@ pub fn tag(d: &Deck, k: &Ink, digit: char, name: &str, cell: f32, active: bool) 
         .center_y()
         .gap(4.0 * cell)
         .child(cap)
-        .child(d.plates.text(&format!("tag/{name}/{cell}"), cell, name, tint))
+        .child(
+            d.plates
+                .text(&format!("tag/{name}/{cell}"), cell, name, tint),
+        )
 }
 
 /// An outlined button. `primary` inverts it; without an action it is
@@ -201,18 +204,29 @@ pub fn stepper(
         .radius(R_CONTROL)
         .border(1.0, k.line)
         .clip_rounded(R_CONTROL)
-        .child(step_button(k, format!("{key}/less"), less_label, less, minus))
+        .child(step_button(
+            k,
+            format!("{key}/less"),
+            less_label,
+            less,
+            minus,
+        ))
         .child(el().w(1.0).h_full().fill(k.line))
         .child(
-            el().grow(1.0).min_w(0.0).center().px(4.0).child(
-                text(value)
-                    .font(ty::NUM)
-                    .color(k.ink)
-                    .truncate(),
-            ),
+            el().grow(1.0)
+                .min_w(0.0)
+                .center()
+                .px(4.0)
+                .child(text(value).font(ty::NUM).color(k.ink).truncate()),
         )
         .child(el().w(1.0).h_full().fill(k.line))
-        .child(step_button(k, format!("{key}/more"), more_label, more, plus))
+        .child(step_button(
+            k,
+            format!("{key}/more"),
+            more_label,
+            more,
+            plus,
+        ))
 }
 
 /// One choice out of a few, side by side; the chosen one is inverted. A
@@ -262,12 +276,11 @@ pub fn segmented(k: &Ink, key: &str, choices: Vec<(String, Option<Act>)>, chosen
 /// A settings row: what it is on the left, with a line of detail, and its
 /// control on the right.
 pub fn setting(k: &Ink, title: &str, detail: Option<String>, control: El) -> El {
-    let mut words = col().grow(1.0).min_w(0.0).gap(1.0).child(
-        text(title)
-            .font(ty::BODY)
-            .color(k.ink)
-            .truncate(),
-    );
+    let mut words = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(1.0)
+        .child(text(title).font(ty::BODY).color(k.ink).truncate());
     if let Some(d) = detail {
         words = words.child(text(d).font(ty::SMALL).color(k.faint).truncate());
     }

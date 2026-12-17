@@ -184,14 +184,14 @@ pub(super) fn rail(d: &Deck, k: &Ink) -> El {
     let here = d.panel == Panel::Settings;
     let (_, unwell) = health_words(d);
     let wrong = s.problems.len() + s.health.iter().filter(|c| c.status != Health::Ok).count();
-    let mut slot = col()
+    let mut slot = row()
         .key("rail/system")
         .role("button")
         .label("System: settings, health and problems")
-        .absolute(PAD, 48.0 + 4.0 * 94.0)
-        .size(RAIL_W, SIZE.1 - PAD - (48.0 + 4.0 * 94.0))
-        .padding(8.0)
-        .gap(6.0)
+        .absolute(PAD, SIZE.1 - PAD - 28.0)
+        .size(RAIL_W, 28.0)
+        .px(8.0)
+        .center_y()
         .radius(kit::R_MODULE)
         .border(1.0, if here { k.accent } else { k.line })
         .child(kit::tag(d, k, DIGIT, "SYSTEM", 1.0, here));
@@ -202,19 +202,15 @@ pub(super) fn rail(d: &Deck, k: &Ink) -> El {
             .on_press(|d: &mut Deck| d.show(Panel::Settings));
     }
     if wrong > 0 {
-        slot = slot.child(
-            text(if wrong == 1 {
-                "1 to look at".to_string()
-            } else {
-                format!("{wrong} to look at")
-            })
-            .font(ty::NUM_SMALL)
-            .color(if unwell || !s.problems.is_empty() {
-                k.accent
-            } else {
-                k.dim
-            }),
-        );
+        slot = slot
+            .child(spacer())
+            .child(text(format!("{wrong} off")).font(ty::NUM_SMALL).color(
+                if unwell || !s.problems.is_empty() {
+                    k.accent
+                } else {
+                    k.dim
+                },
+            ));
     }
     slot
 }

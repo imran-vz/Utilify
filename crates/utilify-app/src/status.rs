@@ -54,6 +54,7 @@ pub enum MenuAction {
     /// "Show Fans…": the dashboard's Fans tab.
     OpenFansTab,
     FanPreset(PresetChoice),
+    OpenDownloads,
     StartAwake(Mode),
     EndAwake,
     ToggleAllowDisplaySleep,
@@ -96,6 +97,7 @@ impl MenuAction {
             MenuAction::ToggleTemp => "show_temp".into(),
             MenuAction::ToggleFanRpm => "show_fan_rpm".into(),
             MenuAction::OpenFansTab => "fans:tab".into(),
+            MenuAction::OpenDownloads => "downloads".into(),
             MenuAction::FanPreset(p) => match p {
                 PresetChoice::Automatic => "fans:preset:auto".into(),
                 PresetChoice::FullBlast => "fans:preset:full".into(),
@@ -132,6 +134,7 @@ impl MenuAction {
             "show_temp" => MenuAction::ToggleTemp,
             "show_fan_rpm" => MenuAction::ToggleFanRpm,
             "fans:tab" => MenuAction::OpenFansTab,
+            "downloads" => MenuAction::OpenDownloads,
             "fans:preset:auto" => MenuAction::FanPreset(PresetChoice::Automatic),
             "fans:preset:full" => MenuAction::FanPreset(PresetChoice::FullBlast),
             "awake:end" => MenuAction::EndAwake,
@@ -334,9 +337,23 @@ pub fn menu(m: &Model, apps: &[system::RunningApp], now: Instant) -> Vec<TrayIte
             .enabled(utilify_core::workbench::is_available()),
         awake_menu(s, &m.keep_awake, apps, now),
         fans_menu(&m.fans, &m.fan_settings),
+        keyed(
+            item(
+                MenuAction::OpenDownloads,
+                &match m.downloads().active() {
+                    0 => "Downloads…".to_string(),
+                    n => format!("Downloads ({n} running)…"),
+                },
+            ),
+            "cmd+d",
+        ),
         TrayItem::Separator,
         refresh,
-        check(MenuAction::ToggleRates, "Show Speeds in Menu Bar", s.show_rates),
+        check(
+            MenuAction::ToggleRates,
+            "Show Speeds in Menu Bar",
+            s.show_rates,
+        ),
         check(
             MenuAction::ToggleTemp,
             "Show Temperature in Menu Bar",
@@ -354,12 +371,7 @@ pub fn menu(m: &Model, apps: &[system::RunningApp], now: Instant) -> Vec<TrayIte
 
 /// Keep Awake, laid out like Amphetamine's menu: the current session and
 /// its options, then the ways to start one, then quick settings.
-fn awake_menu(
-    s: &Settings,
-    k: &KeepAwake,
-    apps: &[system::RunningApp],
-    now: Instant,
-) -> TrayItem {
+fn awake_menu(s: &Settings, k: &KeepAwake, apps: &[system::RunningApp], now: Instant) -> TrayItem {
     let mut items = vec![label(&session_line(k, now))];
     // "Manual Activation" shows under the time only while a session runs.
     if let Some(session) = k.session() {
@@ -381,9 +393,17 @@ fn awake_menu(
         app_items.push(label("No Apps Running"));
     }
     let login = match system::login::enabled_cached() {
-        Some(on) => check(MenuAction::ToggleLaunchAtLogin, "Launch Utilify at Login", on),
-        None => check(MenuAction::ToggleLaunchAtLogin, "Launch Utilify at Login", false)
-            .enabled(false),
+        Some(on) => check(
+            MenuAction::ToggleLaunchAtLogin,
+            "Launch Utilify at Login",
+            on,
+        ),
+        None => check(
+            MenuAction::ToggleLaunchAtLogin,
+            "Launch Utilify at Login",
+            false,
+        )
+        .enabled(false),
     };
     items.extend([
         TrayItem::Separator,
@@ -443,7 +463,10 @@ fn awake_menu(
                 login,
             ],
         ),
-        keyed(item(MenuAction::OpenAwakeTab, "Keep Awake Settings…"), "cmd+,"),
+        keyed(
+            item(MenuAction::OpenAwakeTab, "Keep Awake Settings…"),
+            "cmd+,",
+        ),
     ]);
     let title = match k.status(now) {
         Some(status) => format!("{AWAKE_TITLE}: {status}"),
@@ -905,10 +928,11 @@ mod layers {
                 let size = (bounds.size.width, bounds.size.height);
                 // The layer from last time, if the view still has it.
                 let mut p = match placed.remove(&(window as usize)) {
-                    Some(p) if p.host == host && {
-                        let parent: *mut AnyObject = msg_send![p.layer, superlayer];
-                        parent == host
-                    } =>
+                    Some(p)
+                        if p.host == host && {
+                            let parent: *mut AnyObject = msg_send![p.layer, superlayer];
+                            parent == host
+                        } =>
                     {
                         p
                     }
@@ -972,15 +996,24 @@ mod tests {
         fn walk(items: &[TrayItem], out: &mut Vec<String>) {
             for i in items {
                 match i {
-                    TrayItem::Action { id, enabled: true, .. }
-                    | TrayItem::Check { id, enabled: true, .. } => out.push(id.clone()),
+                    TrayItem::Action {
+                        id, enabled: true, ..
+                    }
+                    | TrayItem::Check {
+                        id, enabled: true, ..
+                    } => out.push(id.clone()),
                     TrayItem::Submenu { items, .. } => walk(items, out),
                     _ => {}
                 }
             }
         }
         let fans = fans_menu(&FanSnapshot::default(), &FanSettings::default());
-        let awake = awake_menu(&Settings::default(), &KeepAwake::default(), &[], Instant::now());
+        let awake = awake_menu(
+            &Settings::default(),
+            &KeepAwake::default(),
+            &[],
+            Instant::now(),
+        );
         let mut ids = Vec::new();
         walk(&[fans, awake], &mut ids);
         assert!(!ids.is_empty());
@@ -1001,6 +1034,7 @@ mod tests {
             MenuAction::ToggleTemp,
             MenuAction::ToggleFanRpm,
             MenuAction::OpenFansTab,
+            MenuAction::OpenDownloads,
             MenuAction::FanPreset(PresetChoice::Automatic),
             MenuAction::FanPreset(PresetChoice::FullBlast),
             MenuAction::FanPreset(PresetChoice::User(3)),

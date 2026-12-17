@@ -86,6 +86,16 @@ pub fn run_core_checks_in(data_dir: &Path) -> Vec<Check> {
             "Fan presets file",
             &data_dir.join("fans.json"),
         ),
+        check_file::<crate::downloads::DownloadSettings>(
+            "downloads-file",
+            "Download options file",
+            &data_dir.join("downloads.json"),
+        ),
+        check_file::<crate::downloads::service::Queue>(
+            "download-queue-file",
+            "Download list file",
+            &data_dir.join("download-queue.json"),
+        ),
         check_file::<crate::awake::Stored>(
             "awake-file",
             "Keep-awake total file",
@@ -211,6 +221,8 @@ mod tests {
         for id in [
             "settings-file",
             "fans-file",
+            "downloads-file",
+            "download-queue-file",
             "awake-file",
             "disk-history-file",
         ] {

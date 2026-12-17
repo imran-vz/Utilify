@@ -9,6 +9,8 @@ use crate::{Shell, system};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use utilify_core::awake::{Activation, Mode};
+use utilify_core::downloads::service::{Add, DownloadService};
+use utilify_core::downloads::{DownloadSettings, Opt, State, names};
 use utilify_core::fans::controller::HelperStatus;
 use utilify_core::fans::{self, Active, Control};
 use utilify_core::ipc::{self, AwakeMode, Request, Response};
@@ -148,6 +150,140 @@ fn handle(request: Request, m: &mut Model, shell: &'static Shell) -> Response {
             f.delete_preset(&name);
             Ok(format!("Deleted \"{name}\""))
         }),
+        Request::DownloadAdd {
+            urls,
+            dir,
+            name,
+            preset,
+            options,
+        } => {
+            let s = &m.download_settings;
+            let own = match &preset {
+                None if options.is_empty() => None,
+                None => Some(s.options()),
+                Some(p) => match s.find(p) {
+                    Some(p) => Some(s.options_of(p)),
+                    None => return Response::error(no_download_preset(p)),
+                },
+            };
+            let own = own.map(|mut o| {
+                for (opt, value) in options {
+                    o.set(opt, value);
+                }
+                o
+            });
+            if dir.as_ref().is_some_and(|d| !d.is_absolute()) {
+                return Response::error("The folder has to be a full path");
+            }
+            // All of them or none.
+            let mut adds = Vec::new();
+            for url in &urls {
+                match names::parse_url(url) {
+                    Ok(url) => adds.push(Add {
+                        url,
+                        name: name.clone().filter(|_| urls.len() == 1),
+                        dir: dir.clone(),
+                        options: own,
+                    }),
+                    Err(e) => return Response::error(format!("{url}: {e}")),
+                }
+            }
+            match m.add_downloads(adds).as_slice() {
+                [] => Response::error("Nothing to download"),
+                [id] => Response::done(format!("Download {id} added")),
+                ids => Response::done(format!(
+                    "{} downloads added ({} to {})",
+                    ids.len(),
+                    ids[0],
+                    ids[ids.len() - 1]
+                )),
+            }
+        }
+        Request::DownloadPause { id } => download_change(
+            m,
+            id,
+            |s| s.is_active(),
+            |s, id| {
+                s.pause(id);
+                "Paused"
+            },
+        ),
+        Request::DownloadResume { id } => {
+            let one = id.is_some();
+            let can = move |s: State| s == State::Paused || (one && s == State::Failed);
+            download_change(m, id, can, |s, id| {
+                s.resume(id);
+                "Resumed"
+            })
+        }
+        Request::DownloadRemove { id } => download_change(
+            m,
+            Some(id),
+            |_| true,
+            |s, _| {
+                s.remove(id);
+                "Removed"
+            },
+        ),
+        Request::DownloadClear => {
+            let n = m.downloads().count(State::Done);
+            m.with_downloads(|s| s.clear_done());
+            Response::done(match n {
+                0 => "No finished downloads to clear".into(),
+                1 => "Cleared 1 finished download".into(),
+                n => format!("Cleared {n} finished downloads"),
+            })
+        }
+        Request::DownloadPreset { name } => download_settings(m, |s| {
+            if s.choose(&name) {
+                Ok(format!("Downloads: {}", s.preset))
+            } else {
+                Err(no_download_preset(&name))
+            }
+        }),
+        Request::DownloadSet { option, value } => download_settings(m, |s| {
+            s.set(option, value);
+            let value = option.show(s.options().get(option));
+            Ok(format!(
+                "{}: {value} (on top of {})",
+                option.label(),
+                s.preset
+            ))
+        }),
+        Request::DownloadReset => download_settings(m, |s| {
+            s.reset();
+            Ok(format!("{} is back to how it was made", s.preset))
+        }),
+        Request::DownloadSavePreset { name } => download_settings(m, |s| {
+            if s.save_preset(&name) {
+                Ok(format!("Saved the current options as \"{}\"", s.preset))
+            } else {
+                Err(DownloadSettings::preset_name_problem(&name))
+            }
+        }),
+        Request::DownloadDeletePreset { name } => download_settings(m, |s| {
+            if DownloadSettings::is_built_in(name.trim()) {
+                Err(format!(
+                    "\"{}\" is built in and can't be deleted",
+                    name.trim()
+                ))
+            } else if s.delete_preset(&name) {
+                Ok(format!("Deleted \"{}\"", name.trim()))
+            } else {
+                Err(no_download_preset(&name))
+            }
+        }),
+        Request::DownloadFolder { dir } => {
+            if let Some(d) = &dir
+                && !(d.is_absolute() && d.is_dir())
+            {
+                return Response::error(format!("{} isn't a folder", d.display()));
+            }
+            download_settings(m, |s| {
+                s.dir = dir;
+                Ok(format!("Files go to {}", s.folder().display()))
+            })
+        }
         Request::SpeedTestStart => {
             if !speedtest::is_available() {
                 return Response::error("The speed test needs macOS 12 or later");
@@ -178,16 +314,14 @@ fn handle(request: Request, m: &mut Model, shell: &'static Shell) -> Response {
             }
             _ => Response::error("There's no speed test result to copy yet"),
         },
-        Request::HealthFix { id } => {
-            match m.health.iter().find(|c| c.id == id).map(|c| c.fix) {
-                None => Response::error(format!("No health check with the id \"{id}\"")),
-                Some(None) => Response::error(format!("The \"{id}\" check has no fix to run")),
-                Some(Some(fix)) => {
-                    crate::run_health_fix(fix);
-                    Response::done("Done")
-                }
+        Request::HealthFix { id } => match m.health.iter().find(|c| c.id == id).map(|c| c.fix) {
+            None => Response::error(format!("No health check with the id \"{id}\"")),
+            Some(None) => Response::error(format!("The \"{id}\" check has no fix to run")),
+            Some(Some(fix)) => {
+                crate::run_health_fix(fix);
+                Response::done("Done")
             }
-        }
+        },
         Request::RunHealth => {
             m.run_health();
             Response::done("Running the health checks")
@@ -422,6 +556,56 @@ fn fan_presets(
     }
 }
 
+fn no_download_preset(name: &str) -> String {
+    format!("No preset called \"{name}\" (`utilifyctl downloads presets` lists them)")
+}
+
+/// Edit the download options as the deck does.
+fn download_settings(
+    m: &mut Model,
+    edit: impl FnOnce(&mut DownloadSettings) -> Result<String, String>,
+) -> Response {
+    let mut s = m.download_settings.clone();
+    match edit(&mut s) {
+        Ok(message) => {
+            m.update_download_settings(|now| *now = s);
+            Response::done(message)
+        }
+        Err(e) => Response::error(e),
+    }
+}
+
+/// Do something to one download, or to all that `can` take it.
+fn download_change(
+    m: &Model,
+    id: Option<u64>,
+    can: impl Fn(State) -> bool,
+    act: impl FnOnce(&DownloadService, Option<u64>) -> &'static str,
+) -> Response {
+    let list = m.downloads();
+    let subject = match id {
+        Some(id) => match list.get(id) {
+            None => {
+                return Response::error(format!(
+                    "No download {id} (`utilifyctl downloads` lists them)"
+                ));
+            }
+            Some(d) if !can(d.state) => {
+                return Response::error(format!("\"{}\" is {}", d.name, d.state.label()));
+            }
+            Some(d) => format!("\"{}\"", d.name),
+        },
+        None => match list.list.iter().filter(|d| can(d.state)).count() {
+            0 => return Response::done("There was nothing to do"),
+            1 => "1 download".into(),
+            n => format!("{n} downloads"),
+        },
+    };
+    let mut done = "";
+    m.with_downloads(|s| done = act(s, id));
+    Response::done(format!("{done} {subject}"))
+}
+
 /// The helper's state as a code and in words.
 fn helper_state(h: &HelperStatus) -> (&'static str, String) {
     match h {
@@ -583,6 +767,26 @@ fn snapshot(with_disk_history: bool, s: &Model, shell: &Shell) -> ipc::Snapshot 
         cpu_average: sensors::cpu_average(readings),
     };
 
+    let list = s.downloads();
+    let ds = &s.download_settings;
+    let downloads = ipc::Downloads {
+        preset: ds.preset.clone(),
+        options: ds.options(),
+        changed: Opt::ALL.into_iter().filter(|o| ds.is_changed(*o)).collect(),
+        presets: ds
+            .names()
+            .map(|name| ipc::DownloadPresetView {
+                name: name.into(),
+                built_in: DownloadSettings::is_built_in(name),
+                options: ds.options_of(name),
+                changed: ds.changed(name),
+            })
+            .collect(),
+        folder: ds.folder(),
+        rate: list.rate(),
+        list: list.list.iter().map(Into::into).collect(),
+    };
+
     ipc::Snapshot {
         app_version: env!("CARGO_PKG_VERSION").into(),
         network,
@@ -591,6 +795,7 @@ fn snapshot(with_disk_history: bool, s: &Model, shell: &Shell) -> ipc::Snapshot 
         speed_test_run: s.speed_test_run,
         awake,
         fans: fans_view,
+        downloads,
         power: s.power.into(),
         thermal: format!("{:?}", s.thermal).to_lowercase(),
         problems: s

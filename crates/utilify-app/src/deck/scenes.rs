@@ -10,6 +10,7 @@ use utilify_core::alerts::Thermal;
 use utilify_core::awake::{Activation, Mode, Session};
 use utilify_core::disk::DiskUsage;
 use utilify_core::disk_history::{self, DiskHistory};
+use utilify_core::downloads::{self, Download, DownloadSettings, Opt, State};
 use utilify_core::fans::controller::{FanStatus, HelperStatus, Overheat};
 use utilify_core::fans::service::FanSnapshot;
 use utilify_core::fans::{Active, Control, FanSettings, Preset};
@@ -39,6 +40,13 @@ pub fn blank() -> Snapshot {
         awake_total: Duration::ZERO,
         fans: FanSnapshot::default(),
         fan_settings: FanSettings::default(),
+        downloads: Default::default(),
+        downloads_at: disk_history::unix_now(),
+        download_settings: DownloadSettings {
+            // The same on every Mac.
+            dir: std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("Downloads")),
+            ..DownloadSettings::default()
+        },
         power: PowerState::default(),
         health: Vec::new(),
         health_at: None,
@@ -197,6 +205,17 @@ fn busy() -> Snapshot {
             read_at: Some(now),
             ..FanSnapshot::default()
         },
+        downloads: Arc::new(downloads::Snapshot {
+            list: vec![download(
+                1,
+                "ubuntu-26.04-desktop-arm64.iso",
+                State::Running,
+                4_550_000_000,
+                0.42,
+                6,
+            )],
+            save_error: None,
+        }),
         power: PowerState {
             on_battery: false,
             percent: Some(82),
@@ -212,6 +231,77 @@ fn busy() -> Snapshot {
         workbench_available: true,
         ..blank()
     }
+}
+
+/// A download `share` of the way in, over `n` connections.
+fn download(id: u64, name: &str, state: State, size: u64, share: f64, n: u64) -> Download {
+    let piece = size / n.max(1);
+    // Each connection a little ahead of or behind the others.
+    let pieces: Vec<(u64, u64)> = (0..n)
+        .map(|i| {
+            let far = (share * (0.7 + 0.6 * noise(id * 100 + i))).min(1.0);
+            (i * piece, i * piece + (piece as f64 * far) as u64)
+        })
+        .collect();
+    let running = state == State::Running;
+    Download {
+        id,
+        url: format!("https://example.com/{name}"),
+        name: name.into(),
+        dir: "/tmp".into(),
+        state,
+        size: Some(size),
+        done: match state {
+            State::Done => size,
+            _ => pieces.iter().map(|(a, b)| b - a).sum(),
+        },
+        rate: if running { 1.55e6 * n as f64 } else { 0.0 },
+        connections: if running { n as u32 } else { 0 },
+        heads: match running {
+            true => pieces.iter().map(|p| p.1).collect(),
+            false => Vec::new(),
+        },
+        pieces,
+        error: None,
+        note: None,
+        added: disk_history::unix_now() - 600,
+        finished: (state == State::Done).then(|| disk_history::unix_now() - 60 * id),
+    }
+}
+
+/// Several downloads in every state, with two options changed.
+fn downloading() -> Snapshot {
+    let mut s = busy();
+    let mut failed = download(4, "backup-2026-11.tar.gz", State::Failed, 12 * GB, 0.3, 2);
+    failed.error =
+        Some("The server refused (403). The link may need a login or have expired".into());
+    s.downloads = Arc::new(downloads::Snapshot {
+        list: vec![
+            download(
+                1,
+                "ubuntu-26.04-desktop-arm64.iso",
+                State::Running,
+                4_550_000_000,
+                0.42,
+                8,
+            ),
+            download(
+                2,
+                "field-recordings.zip",
+                State::Queued,
+                890_000_000,
+                0.0,
+                0,
+            ),
+            failed,
+            download(6, "slides-final.key", State::Done, 48_200_000, 1.0, 4),
+            download(12, "dataset.parquet", State::Done, 2 * GB, 1.0, 4),
+        ],
+        save_error: None,
+    });
+    s.download_settings.set(Opt::Connections, 8);
+    s.download_settings.set(Opt::Limit, 20_000);
+    s
 }
 
 fn show(d: &mut Deck, panel: Panel, snap: Snapshot) {
@@ -370,6 +460,24 @@ pub const SCENES: &[(&str, fn(&mut Deck))] = &[
     ("storage", |d| show(d, Panel::Storage, busy())),
     ("awake", |d| show(d, Panel::Awake, busy())),
     ("awake-running", |d| show(d, Panel::Awake, holding())),
+    ("downloads", |d| show(d, Panel::Downloads, downloading())),
+    ("downloads-empty", |d| {
+        let mut s = busy();
+        s.downloads = Default::default();
+        show(d, Panel::Downloads, s);
+    }),
+    ("downloads-saved-preset", |d| {
+        let mut s = downloading();
+        s.download_settings.save_preset("Night");
+        show(d, Panel::Downloads, s);
+        d.ui.link = rune::TextEdit::new("ftp://example.com/old.zip");
+        d.ui.link_hint = Some("Only http and https links work".into());
+    }),
+    ("home-idle", |d| {
+        let mut s = busy();
+        s.downloads = Default::default();
+        show(d, Panel::Overview, s);
+    }),
     ("settings", |d| show(d, Panel::Settings, busy())),
     ("settings-problem", |d| show(d, Panel::Settings, troubled())),
     ("first-launch-thermal", |d| d.panel = Panel::Fans),

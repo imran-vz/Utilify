@@ -146,7 +146,7 @@ fn tile(d: &Deck, k: &Ink, w: f32, h: f32) -> El {
         .h(11.0)
         .center_y()
         .gap(8.0)
-        .child(kit::tag(d, k, Inst::Storage.digit(), "STORAGE", 1.0, false))
+        .child(kit::tag(d, k, Inst::Storage.cap(), "STORAGE", 1.0, false))
         .child(spacer());
     let Some(disk) = s.disk else {
         return body
@@ -200,10 +200,10 @@ fn tile(d: &Deck, k: &Ink, w: f32, h: f32) -> El {
 fn mini(d: &Deck, k: &Ink, w: f32) -> El {
     let s = &d.snap;
     let tw = ((w - 16.0) / 2.0) as i32;
-    let body = col().padding(8.0).gap(7.0).child(kit::tag(
+    let body = col().padding(8.0).gap(6.0).child(kit::tag(
         d,
         k,
-        Inst::Storage.digit(),
+        Inst::Storage.cap(),
         rail_name(Inst::Storage),
         1.0,
         false,
@@ -339,7 +339,7 @@ fn full(d: &Deck, k: &Ink, w: f32, h: f32) -> El {
             .child(full_header(
                 d,
                 k,
-                Inst::Storage.digit(),
+                Inst::Storage.cap(),
                 "STORAGE",
                 text("Startup volume").font(ty::SMALL).color(k.dim),
             ))
@@ -368,7 +368,7 @@ fn full(d: &Deck, k: &Ink, w: f32, h: f32) -> El {
     let list = samples(d);
     let step =
         |critical_moves, up| threshold(logic::storage_step(warn, critical, critical_moves, up));
-    page.child(full_header(d, k, Inst::Storage.digit(), "STORAGE", about))
+    page.child(full_header(d, k, Inst::Storage.cap(), "STORAGE", about))
         .child(
             row()
                 .w_full()

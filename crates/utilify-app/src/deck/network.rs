@@ -205,7 +205,7 @@ fn tile(d: &Deck, k: &Ink, w: f32, h: f32) -> El {
                 .h(11.0)
                 .center_y()
                 .gap(8.0)
-                .child(kit::tag(d, k, Inst::Network.digit(), "NETWORK", 1.0, false))
+                .child(kit::tag(d, k, Inst::Network.cap(), "NETWORK", 1.0, false))
                 .child(spacer())
                 .child(text(link).font(ty::SMALL).color(k.dim))
                 .child(link_chip(d, k)),
@@ -253,11 +253,11 @@ fn mini(d: &Deck, k: &Ink, w: f32) -> El {
     let rate = mini_rate(d);
     col()
         .padding(8.0)
-        .gap(7.0)
+        .gap(6.0)
         .child(kit::tag(
             d,
             k,
-            Inst::Network.digit(),
+            Inst::Network.cap(),
             rail_name(Inst::Network),
             1.0,
             false,
@@ -529,7 +529,7 @@ fn full(d: &Deck, k: &Ink, w: f32) -> El {
         .w(w)
         .padding(16.0)
         .gap(12.0)
-        .child(full_header(d, k, Inst::Network.digit(), "NETWORK", about))
+        .child(full_header(d, k, Inst::Network.cap(), "NETWORK", about))
         .child(graph(d, k, "net/full/graph", inner, FULL_GRAPH_H))
         .child(
             row()

@@ -323,7 +323,7 @@ fn tile(d: &Deck, k: &Ink, w: f32, h: f32) -> El {
             .w_full()
             .h(11.0)
             .center_y()
-            .child(kit::tag(d, k, Inst::Thermal.digit(), "THERMAL", 1.0, false))
+            .child(kit::tag(d, k, Inst::Thermal.cap(), "THERMAL", 1.0, false))
             .child(spacer())
             .child(thermal_chip(k, s.thermal)),
     );
@@ -422,11 +422,11 @@ fn mini(d: &Deck, k: &Ink, w: f32) -> El {
     let rpm = mini_rpm(s);
     col()
         .padding(8.0)
-        .gap(7.0)
+        .gap(6.0)
         .child(kit::tag(
             d,
             k,
-            Inst::Thermal.digit(),
+            Inst::Thermal.cap(),
             rail_name(Inst::Thermal),
             1.0,
             false,
@@ -1277,7 +1277,7 @@ fn full(d: &Deck, k: &Ink, w: f32, h: f32) -> El {
     let mut page = col().size(w, h).padding(16.0).gap(12.0).child(full_header(
         d,
         k,
-        Inst::Thermal.digit(),
+        Inst::Thermal.cap(),
         "THERMAL",
         row()
             .gap(8.0)

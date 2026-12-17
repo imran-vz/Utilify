@@ -7,6 +7,8 @@
 //!   [`net::NetMeter`] that turns two readings into rates.
 //! - [`disk`]: capacity and free space of the startup volume.
 //! - [`disk_history`]: storage use over time, persisted across launches.
+//! - [`downloads`]: a download manager that fetches each file over several
+//!   connections, with presets.
 //! - [`fans`]: fan presets and curves, and control through the root helper.
 //! - [`monitor`]: one tick of sampling, plus the rolling history.
 //! - [`dither`]: one-bit drawing with ordered dither, for the strip and charts.
@@ -26,6 +28,7 @@ pub mod awake;
 pub mod disk;
 pub mod disk_history;
 pub mod dither;
+pub mod downloads;
 pub mod fans;
 pub mod format;
 pub mod health;

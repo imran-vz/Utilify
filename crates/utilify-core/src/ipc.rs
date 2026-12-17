@@ -11,9 +11,11 @@
 //! server also checks the peer's uid, so only the same user can connect.
 
 use crate::disk_history::DiskSample;
+use crate::downloads::{Opt, Options, State};
 use crate::fans::{Active, Control, Preset};
 use crate::settings::Settings;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -124,6 +126,54 @@ pub enum Request {
     },
     FanDeletePreset {
         name: String,
+    },
+    /// Download links, to `dir` instead of the usual folder if given.
+    /// `preset` and `options` apply to these downloads only.
+    DownloadAdd {
+        urls: Vec<String>,
+        #[serde(default)]
+        dir: Option<PathBuf>,
+        /// The file's name; for a single link.
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        preset: Option<String>,
+        #[serde(default)]
+        options: BTreeMap<Opt, u32>,
+    },
+    /// One download, or everything running and waiting.
+    DownloadPause {
+        id: Option<u64>,
+    },
+    /// One download (a failed one is tried again), or everything paused.
+    DownloadResume {
+        id: Option<u64>,
+    },
+    /// Stop one and take it off the list. A finished file stays.
+    DownloadRemove {
+        id: u64,
+    },
+    /// Take the finished ones off the list.
+    DownloadClear,
+    DownloadPreset {
+        name: String,
+    },
+    /// Change one option on top of the preset in use.
+    DownloadSet {
+        option: Opt,
+        value: u32,
+    },
+    /// Put the preset in use back to how it was made.
+    DownloadReset,
+    DownloadSavePreset {
+        name: String,
+    },
+    DownloadDeletePreset {
+        name: String,
+    },
+    /// Where files go; `None` for the Downloads folder.
+    DownloadFolder {
+        dir: Option<PathBuf>,
     },
     SpeedTestStart,
     SpeedTestCancel,
@@ -259,6 +309,9 @@ pub struct Snapshot {
     pub speed_test_run: u64,
     pub awake: Awake,
     pub fans: Fans,
+    /// Missing from older apps.
+    #[serde(default)]
+    pub downloads: Downloads,
     pub power: Power,
     /// `nominal`, `fair`, `serious` or `critical`.
     pub thermal: String,
@@ -391,6 +444,86 @@ pub struct Fans {
     /// Empty unless asked for (or something else shows them).
     pub sensors: Vec<SensorView>,
     pub cpu_average: Option<f32>,
+}
+
+/// The download manager: the options in force, the presets and the list.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Downloads {
+    /// The preset in use.
+    pub preset: String,
+    /// Its values, with the changes on top.
+    pub options: Options,
+    /// The options that were changed.
+    pub changed: Vec<Opt>,
+    pub presets: Vec<DownloadPresetView>,
+    pub folder: PathBuf,
+    /// All of them together, in bytes per second.
+    pub rate: f64,
+    /// Those still to finish first, then the finished, newest first.
+    pub list: Vec<DownloadView>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DownloadPresetView {
+    pub name: String,
+    pub built_in: bool,
+    /// With its changes.
+    pub options: Options,
+    /// How many were changed.
+    pub changed: usize,
+}
+
+/// Cells in [`DownloadView::map`].
+pub const DOWNLOAD_MAP: usize = 64;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DownloadView {
+    pub id: u64,
+    pub name: String,
+    pub url: String,
+    pub folder: PathBuf,
+    pub state: State,
+    /// `None` until the server says, or if it never does.
+    pub size: Option<u64>,
+    pub done: u64,
+    /// Bytes per second.
+    pub rate: f64,
+    pub eta_secs: Option<u64>,
+    pub connections: u32,
+    pub error: Option<String>,
+    pub note: Option<String>,
+    /// The file cut into [`DOWNLOAD_MAP`] parts: how much of each is in, in
+    /// percent.
+    pub map: Vec<u8>,
+    /// Seconds since 1970.
+    pub added: u64,
+    pub finished: Option<u64>,
+}
+
+impl From<&crate::downloads::Download> for DownloadView {
+    fn from(d: &crate::downloads::Download) -> Self {
+        Self {
+            id: d.id,
+            name: d.name.clone(),
+            url: d.url.clone(),
+            folder: d.dir.clone(),
+            state: d.state,
+            size: d.size,
+            done: d.done,
+            rate: d.rate,
+            eta_secs: d.eta_secs(),
+            connections: d.connections,
+            error: d.error.clone(),
+            note: d.note.clone(),
+            map: d
+                .cells(DOWNLOAD_MAP)
+                .into_iter()
+                .map(|c| (c * 100.0) as u8)
+                .collect(),
+            added: d.added,
+            finished: d.finished,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -821,6 +954,31 @@ mod tests {
                 sensors: false
             }
         );
+    }
+
+    #[test]
+    fn a_download_request_survives_the_trip() {
+        let request = Request::DownloadAdd {
+            urls: vec!["https://a.com/x".into()],
+            dir: Some("/tmp".into()),
+            name: None,
+            preset: Some("Fastest".into()),
+            options: [(Opt::MinSplit, 5), (Opt::Limit, 0)].into(),
+        };
+        let json = serde_json::to_string(&Envelope {
+            v: PROTOCOL,
+            request: request.clone(),
+        })
+        .unwrap();
+        assert!(json.contains(r#""min-split":5"#), "{json}");
+        let back: Envelope = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.request, request);
+        let short: Envelope =
+            serde_json::from_str(r#"{"v":1,"cmd":"download_add","urls":["a.com/x"]}"#).unwrap();
+        assert!(matches!(
+            short.request,
+            Request::DownloadAdd { preset: None, .. }
+        ));
     }
 
     #[test]

@@ -1,9 +1,10 @@
 # Utilify
 
 Utilify is a set of macOS menu-bar utilities. It shows network activity and
-storage, keeps the Mac awake, controls the fans and reads temperatures, and
-has a data workbench that ports [CyberChef](https://github.com/gchq/CyberChef)'s
-operations to native Rust.
+storage, keeps the Mac awake, controls the fans and reads temperatures,
+downloads files over several connections at once, and has a data workbench
+that ports [CyberChef](https://github.com/gchq/CyberChef)'s operations to
+native Rust.
 
 ## The menu-bar strip
 
@@ -28,14 +29,14 @@ The strip follows the light or dark menu bar, and dims with the other items
 on a display that isn't the active one.
 
 Left click opens the deck. Right click opens the menu: Open Utilify, Open
-Workbench, Keep Awake, Fans, the refresh interval, the "Show ... in Menu
+Workbench, Keep Awake, Fans, Downloads, the refresh interval, the "Show ... in Menu
 Bar" toggles, and Quit. Hovering the item shows free space and any
 keep-awake session (and the rates, when the strip doesn't show them).
 
 ## The deck
 
 The deck is the window that drops from the strip. It has no tabs. At rest it
-is a grid of four live instruments over a line of system state:
+is a grid of five live instruments over a line of system state:
 
 - Network: a dithered graph with download above the baseline and upload
   below it, the current rates and the link.
@@ -43,9 +44,11 @@ is a grid of four live instruments over a line of system state:
 - Storage: the volume as a block matrix. Used space is solid, free space is
   dots, and the warning and critical zones are marked.
 - Awake: one switch, and the usual lengths.
+- Downloads: a strip under the network graph, with the file that's running and
+  which parts of it have arrived.
 
 Press an instrument and it grows in place to fill the deck with everything
-it can do. The other three shrink into a rail on the left that stays live;
+it can do. The others shrink into a rail on the left that stays live;
 press one to hop to it.
 
 - Network zoomed: totals since launch and an on-demand speed test that
@@ -53,11 +56,15 @@ press one to hop to it.
 - Thermal zoomed: fan control, presets and every temperature sensor.
 - Storage zoomed: used space over the last 30 days, and the thresholds.
 - Awake zoomed: every way to start a session, and its options.
+- Downloads zoomed: a field for links, the list of files, and the presets and
+  options.
 - System (the button at the bottom right): what the menu bar shows,
   notifications, the health checks, launch at login, Reset and Quit.
 
 It follows the system's light or dark appearance. 1 to 4 zoom an instrument,
-5 or ⌘, opens System and 0 goes back to the grid. ⌘] and ⌘[ (or ⌃Tab and
+D opens Downloads, 5 or ⌘, opens System and 0 goes back to the grid. ⌘D opens
+Downloads with the cursor in the link field, and ⌘V anywhere in the deck puts
+the copied link there, so ⌘V then Return starts a download. ⌘] and ⌘[ (or ⌃Tab and
 ⌃⇧Tab) step through them. Esc steps back out, and from the grid closes the
 deck. ⌘W closes it, ⌘B opens the workbench and ⌘Q quits.
 
@@ -82,7 +89,7 @@ You can start a session:
 - while an app runs (pick one of the running apps; the session ends when it
   quits)
 - while a file downloads: any `.download`, `.crdownload` or `.part` file in
-  Downloads (⌘F). It ends a minute after the last one goes.
+  Downloads, or one of Utilify's own downloads (⌘F). It ends a minute after the last one goes.
 - while the network is busy. It ends after 2 minutes under 50 KB/s.
 
 End Current Session is ⌘X. The deck shows the time remaining and whether
@@ -143,6 +150,56 @@ error. Quitting Utilify or choosing Automatic puts every fan back on
 automatic. If Utilify crashes, the helper does it when the connection drops.
 On Intel Macs the fans are read-only.
 
+### Downloads
+
+Utilify downloads a file the way [aria2c](https://aria2.github.io) does. It
+cuts the file into pieces and fetches them over several connections. When a
+connection runs out of work, it takes over half of the biggest piece that's
+left. The bar for each file is a map of it, so you can watch the gaps close.
+
+Paste an http or https link (or several) in the deck's Downloads instrument.
+Files go to your Downloads folder unless you pick another one. Until a file is
+whole it has `.utilifydownload` after its name, and it never replaces a file
+that's already there.
+
+There are six options:
+
+| Option | Range | What it does |
+| --- | --- | --- |
+| Connections | 1 to 16 | connections for each file |
+| Smallest piece | 1 MB to 1 GB | pieces aren't cut smaller than this |
+| Files at once | 1 to 10 | the rest wait their turn |
+| Speed limit | none, or 100 KB/s to 100 MB/s | for each file |
+| Tries | 1 to 50 | failures in a row before it gives up |
+| Timeout | 10 s to 5 min | how long to wait on a silent connection |
+
+And four presets to start from:
+
+| Preset | Connections | Smallest piece | Files | Limit | Tries | Timeout |
+| --- | --- | --- | --- | --- | --- | --- |
+| Balanced | 6 | 10 MB | 3 | none | 5 | 1 min |
+| Fastest | 16 | 1 MB | 5 | none | 5 | 30 s |
+| Gentle | 2 | 20 MB | 1 | 2 MB/s | 10 | 1 min |
+| Patchy | 4 | 2 MB | 2 | none | 20 | 20 s |
+
+Changing an option overrides it on top of the preset in use. The preset gets a
++ after its name, and each changed option shows what it was. Every preset
+remembers its own changes, so you can switch away and back. Reset drops them,
+and Save turns them into a preset of your own. Changes also reach files that
+are already downloading.
+
+Pausing keeps what has arrived, and so does quitting: unfinished downloads
+carry on the next time Utilify starts. If the file changed on the server in
+the meantime, it starts over. A server that can't send parts of a file gets one
+connection. Cancel has an Undo for 15 seconds before the partial file is
+deleted.
+
+It doesn't do torrents, FTP or Metalink, and it can't see your browser's
+logins, so a link that needs one fails with the server's answer.
+
+The options are kept in `<Application Support>/dev.utilify.app/downloads.json`
+and the list in `download-queue.json` next to it.
+
 ### Notifications
 
 Every notification has its own switch in Settings › Notifications, under a
@@ -163,6 +220,8 @@ when:
 - another app takes the fans.
 - the network has been offline for a minute. Off by default.
 - a speed test finishes while the deck is closed.
+- a download finishes or fails while the deck is closed, with Show in Finder
+  or Try Again.
 - storage crosses into red.
 - a keep-awake session ends.
 
@@ -258,6 +317,11 @@ utilifyctl fans use full-blast   # or automatic, custom, or one of your presets
 utilifyctl fans set left 3000    # or auto, max, curve cpu_core_average 50 85
 utilifyctl fans save Quiet       # also rename and delete
 utilifyctl sensors
+utilifyctl downloads             # the list, the options and a map of each file
+utilifyctl downloads add -x 16 --limit 5M https://example.com/big.iso
+utilifyctl downloads use gentle  # or one of your presets
+utilifyctl downloads set connections 8   # reset drops the changes, save keeps them
+utilifyctl downloads pause       # also resume, cancel, clear, presets and folder
 utilifyctl settings              # every setting, with its key
 utilifyctl settings set awake_allow_display_sleep off
 utilifyctl health run            # health fix <id> runs a check's fix
@@ -268,7 +332,7 @@ utilifyctl workbench open
 `utilifyctl --help` lists the rest: problems, snooze, login, launch and quit.
 Each command also has its own `--help`.
 
-The live view (`watch`, or `-w` on a tab) switches tabs with 1 to 6 or the
+The live view (`watch`, or `-w` on a tab) switches tabs with 1 to 7 or the
 arrow keys and quits with q. It redraws at the app's refresh interval. Each
 frame is written to the screen in one go, and nothing is cleared first, so it
 doesn't flicker. Charts are Unicode block characters, and each cell shows
@@ -355,8 +419,8 @@ Debug builds read a few environment variables:
 
 - `UTILIFY_DEV_OPEN_WORKBENCH=1` opens the workbench at launch, if it's built.
 - `UTILIFY_DEV_OPEN_DECK=1` opens the deck at launch. With it,
-  `UTILIFY_DEV_PANEL=network` (or `storage`, `awake`, `fans`, `settings`)
-  picks what it opens on, and `UTILIFY_DEV_PIN=1` keeps it open when focus
+  `UTILIFY_DEV_PANEL=network` (or `storage`, `awake`, `fans`, `downloads`,
+  `settings`) picks what it opens on, and `UTILIFY_DEV_PIN=1` keeps it open when focus
   moves away.
 - `UTILIFY_DEV_SPEED_TEST=1` starts a speed test and `UTILIFY_DEV_AWAKE=1` a
   30-minute keep-awake session.
@@ -433,6 +497,11 @@ crates/
 │    fans/        client.rs (the helper's socket), controller.rs (one tick:
 │                 targets, only-changed SETs, PINGs, AUTO ALL), service.rs
 │                 (the background thread: every 2 s, or 4 s while idle)
+│    downloads.rs download options, presets and the list
+│                 (<Application Support>/dev.utilify.app/downloads.json)
+│    downloads/   service.rs (the thread: every connection on one libcurl
+│                 multi handle), plan.rs (cutting files into pieces, reading
+│                 servers' answers), names.rs (links and safe file names)
 │    power.rs     AC or battery, charge, Low Power Mode (IOKit power sources)
 │    alerts.rs    the notification rules: debounce, repeats, snooze, retract
 │    health.rs    the periodic self-checks
@@ -459,13 +528,13 @@ crates/
      lib.rs       startup, and the shell: opening and closing the deck,
                   the status item's events, notification clicks
      engine.rs    the model and its thread: sampling, settings, keep awake,
-                  fans, the speed test; makes snapshots while the deck is open
+                  fans, the speed test, downloads; makes snapshots while the deck is open
      status.rs    the status item: the strip as layers, the menu, the tooltip
      control.rs   answers utilifyctl on the engine thread, through the same
                   model methods as the menu and the deck
      deck.rs      the deck: state, zooming, shortcuts
      deck/        one module per instrument (network, thermal, storage, awake,
-                  system), draw.rs (the dithered pictures), kit.rs (the parts
+                  downloads, system), draw.rs (the dithered pictures), kit.rs (the parts
                   they share), theme.rs, logic.rs, scenes.rs (headless states)
      notify.rs    Notification Center
      system.rs    running apps (NSWorkspace) and launch at login (SMAppService)

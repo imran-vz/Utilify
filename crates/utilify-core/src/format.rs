@@ -105,6 +105,17 @@ pub fn span(secs: u64) -> String {
     }
 }
 
+/// How long something has to go, coarsely, since it's a guess: `45 s left`,
+/// `4 min left`. Rounds up.
+pub fn time_left(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs} s left"),
+        60..3_600 => format!("{} min left", secs.div_ceil(60)),
+        3_600..172_800 => format!("{} h left", secs.div_ceil(3_600)),
+        _ => "days left".into(),
+    }
+}
+
 /// A precise span, largest units first: `22 d 19 h 37 min`, `3 h 5 min`,
 /// `45 s`.
 pub fn span_long(secs: u64) -> String {

@@ -84,6 +84,40 @@ pub fn bar(p: &Paint, fraction: f64, width: usize, color: Color) -> String {
     format!("{}{}", p.paint(color, fill), p.dim("─".repeat(rest)))
 }
 
+/// A file in parts, each with how much of it is in, in percent: `█` for a
+/// whole part, `▒` for one being fetched, `·` for one to come. Neighbours
+/// share a cell until it fits `width`.
+pub fn pieces(p: &Paint, parts: &[u8], width: usize, color: Color) -> String {
+    let per = parts
+        .len()
+        .div_ceil(width.max(1))
+        .max(1)
+        .next_power_of_two();
+    let cells: Vec<char> = parts
+        .chunks(per)
+        .map(|c| {
+            if c.iter().all(|&v| v >= 100) {
+                '█'
+            } else if c.iter().any(|&v| v > 0) {
+                '▒'
+            } else {
+                '·'
+            }
+        })
+        .collect();
+    cells
+        .chunk_by(|a, b| (*a == '·') == (*b == '·'))
+        .map(|run| {
+            let text: String = run.iter().collect();
+            if run[0] == '·' {
+                p.dim(text)
+            } else {
+                p.paint(color, text)
+            }
+        })
+        .collect()
+}
+
 /// A bar for a value inside a range, such as a fan between its minimum and
 /// maximum speed.
 pub fn range_bar(p: &Paint, value: f32, min: f32, max: f32, width: usize, color: Color) -> String {
@@ -123,6 +157,15 @@ mod tests {
         assert_eq!(resample(&v, 8, 4), [None, None, Some(5.0), Some(3.0)]);
         assert_eq!(resample(&v, 4, 8).iter().filter(|s| s.is_some()).count(), 4);
         assert!(resample(&[], 4, 3).iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn pieces_show_whole_begun_and_missing_parts() {
+        let p = Paint { on: false };
+        assert_eq!(pieces(&p, &[100, 40, 0, 100], 4, Color::Ok), "█▒·█");
+        // Too narrow: two parts a cell.
+        assert_eq!(pieces(&p, &[100, 100, 100, 0, 0, 0], 3, Color::Ok), "█▒·");
+        assert_eq!(pieces(&p, &[], 10, Color::Ok), "");
     }
 
     #[test]

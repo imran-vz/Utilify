@@ -4,8 +4,11 @@
 
 use crate::chart;
 use crate::term::{Color, Paint, pad, pad_left, visible_len};
+use utilify_core::downloads::{Opt, Options, State};
 use utilify_core::format;
-use utilify_core::ipc::{AwakeMode, FanView, SensorView, Snapshot, SpeedTestState, Status};
+use utilify_core::ipc::{
+    AwakeMode, DownloadView, Downloads, FanView, SensorView, Snapshot, SpeedTestState, Status,
+};
 use utilify_core::settings::{FIELDS, FieldKind};
 
 /// What a renderer needs besides the data.
@@ -297,6 +300,11 @@ pub fn overview(c: &Ctx, s: &Snapshot) -> Vec<String> {
     v.push(String::new());
     v.push(title(c, "Fans", ""));
     v.push(fans_line(c, s));
+    if s.downloads.list.iter().any(|x| x.state != State::Done) {
+        v.push(String::new());
+        v.push(title(c, "Downloads", ""));
+        v.push(format!("{IN}{}", downloads_summary(c, &s.downloads)));
+    }
     if !s.problems.is_empty() {
         v.push(String::new());
         v.push(title(c, "Problems", ""));
@@ -780,6 +788,179 @@ fn sensor_row(c: &Ctx, s: &SensorView, name_w: usize) -> String {
     )
 }
 
+/// `2 running · 1 waiting · 14.2 MB/s`.
+fn downloads_summary(c: &Ctx, d: &Downloads) -> String {
+    let mut parts = vec![];
+    for (state, color) in [
+        (State::Running, None),
+        (State::Queued, None),
+        (State::Paused, None),
+        (State::Failed, Some(Color::Danger)),
+    ] {
+        let n = d.list.iter().filter(|x| x.state == state).count();
+        if n > 0 {
+            let text = format!("{n} {}", state.label());
+            parts.push(color.map_or(text.clone(), |color| c.p.paint(color, text)));
+        }
+    }
+    if d.list.iter().any(|x| x.state == State::Running) {
+        parts.push(c.p.paint(Color::Down, format!("↓ {}", format::rate(d.rate))));
+    }
+    if parts.is_empty() {
+        return c.p.dim("nothing running");
+    }
+    parts.join(&c.p.dim(" · "))
+}
+
+/// The Downloads tab: the options in use, then each file with its map.
+pub fn downloads(c: &Ctx, s: &Snapshot) -> Vec<String> {
+    let d = &s.downloads;
+    let mut v = vec![
+        title(c, "Downloads", &format!("to {}", d.folder.display())),
+        format!("{IN}{}", downloads_summary(c, d)),
+        String::new(),
+    ];
+    if d.list.is_empty() {
+        v.push(format!(
+            "{IN}{}",
+            c.p.dim("Start one with `utilifyctl downloads add <url>`")
+        ));
+        v.push(String::new());
+    }
+    let (done, open): (Vec<_>, Vec<_>) = d.list.iter().partition(|x| x.state == State::Done);
+    for x in open {
+        v.extend(download_rows(c, x));
+        v.push(String::new());
+    }
+    if !done.is_empty() {
+        v.push(title(c, "Finished", ""));
+        for x in done {
+            let size = format::bytes(x.size.unwrap_or(x.done));
+            v.push(spread(
+                &format!("{IN}{} {}", c.p.dim(pad_left(&x.id.to_string(), 3)), x.name),
+                &c.p.dim(size),
+                c.w(),
+            ));
+        }
+        v.push(String::new());
+    }
+    let changed = match d.changed.len() {
+        0 => String::new(),
+        n => format!("{n} changed, `utilifyctl downloads reset` drops them"),
+    };
+    v.push(title(c, &format!("Options: {}", d.preset), &changed));
+    for opt in Opt::ALL {
+        let value = opt.show(d.options.get(opt));
+        let value = if d.changed.contains(&opt) {
+            c.p.paint(Color::Accent, value)
+        } else {
+            value
+        };
+        v.push(format!(
+            "{IN}{}{}  {}",
+            pad(&c.p.dim(opt.label()), LABEL),
+            pad(&value, 12),
+            c.p.dim(opt.key())
+        ));
+    }
+    v
+}
+
+/// The name and how far it is, the map of the file, then the numbers.
+fn download_rows(c: &Ctx, x: &DownloadView) -> Vec<String> {
+    let color = match x.state {
+        State::Running => Color::Down,
+        State::Failed => Color::Danger,
+        _ => Color::Dim,
+    };
+    let status = match (x.state, x.size) {
+        (State::Running, Some(size)) => {
+            let part = x.done as f64 / size.max(1) as f64;
+            // 100% is for a file that's all there.
+            format!("{}%", (part * 100.0).min(99.0) as u32)
+        }
+        (state, _) => state.label().into(),
+    };
+    let mut facts = vec![];
+    match x.size {
+        Some(size) => facts.push(format!(
+            "{} of {}",
+            format::bytes(x.done),
+            format::bytes(size)
+        )),
+        None if x.done > 0 => facts.push(format!("{} so far", format::bytes(x.done))),
+        None => {}
+    }
+    if x.state == State::Running && x.connections > 0 {
+        facts.push(format::rate(x.rate));
+        let s = if x.connections == 1 { "" } else { "s" };
+        facts.push(format!("{} connection{s}", x.connections));
+        facts.extend(x.eta_secs.map(format::time_left));
+    }
+    let under = " ".repeat(IN.len() + 4);
+    let mut v = vec![spread(
+        &format!("{IN}{} {}", c.p.dim(pad_left(&x.id.to_string(), 3)), x.name),
+        &c.p.paint(color, status),
+        c.w(),
+    )];
+    v.push(format!(
+        "{under}{}",
+        chart::pieces(&c.p, &x.map, c.w() - under.len(), color)
+    ));
+    if !facts.is_empty() {
+        v.push(format!("{under}{}", c.p.dim(facts.join(" · "))));
+    }
+    if let Some(e) = &x.error {
+        v.push(format!("{under}{}", c.p.paint(Color::Danger, e)));
+    } else if let Some(n) = &x.note {
+        v.push(format!("{under}{}", c.p.paint(Color::Warn, n)));
+    }
+    v
+}
+
+/// The presets, one a row, with a column for each option.
+pub fn download_presets(c: &Ctx, s: &Snapshot) -> Vec<String> {
+    presets_table(c, &s.downloads)
+}
+
+fn presets_table(c: &Ctx, d: &Downloads) -> Vec<String> {
+    let name_w = d
+        .presets
+        .iter()
+        .map(|p| p.name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(8);
+    let cells = |o: &Options| {
+        Opt::ALL
+            .map(|opt| pad(&opt.show(o.get(opt)), opt.key().len().max(8) + 2))
+            .concat()
+    };
+    let head = Opt::ALL
+        .map(|opt| pad(opt.key(), opt.key().len().max(8) + 2))
+        .concat();
+    let mut v = vec![c.p.dim(format!("  {}  {head}", " ".repeat(name_w)))];
+    for p in &d.presets {
+        let on = p.name == d.preset;
+        let name = pad(&p.name, name_w);
+        let (mark, name) = if on {
+            (c.p.paint(Color::Ok, "●"), c.p.bold(name))
+        } else {
+            (c.p.dim("○"), name)
+        };
+        let changed = match p.changed {
+            0 => String::new(),
+            n => c.p.paint(Color::Accent, format!("{n} changed")),
+        };
+        v.push(
+            format!("{mark} {name}  {}{changed}", cells(&p.options))
+                .trim_end()
+                .to_string(),
+        );
+    }
+    v
+}
+
 /// Every sensor, by group.
 pub fn sensors(c: &Ctx, s: &Snapshot) -> Vec<String> {
     let mut v = vec![title(
@@ -912,5 +1093,81 @@ fn capitalize(s: &str) -> String {
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use utilify_core::ipc::DownloadPresetView;
+
+    fn ctx() -> Ctx {
+        Ctx {
+            p: Paint { on: false },
+            width: 80,
+            tick: 0,
+        }
+    }
+
+    fn download(state: State) -> DownloadView {
+        DownloadView {
+            id: 7,
+            name: "big.iso".into(),
+            url: "https://a.com/big.iso".into(),
+            folder: "/tmp".into(),
+            state,
+            size: Some(4_000_000_000),
+            done: 1_000_000_000,
+            rate: 10e6,
+            eta_secs: Some(300),
+            connections: 8,
+            error: None,
+            note: None,
+            map: (0..64).map(|i| if i < 16 { 100 } else { 0 }).collect(),
+            added: 0,
+            finished: None,
+        }
+    }
+
+    #[test]
+    fn a_running_download_shows_its_map_and_numbers() {
+        let v = download_rows(&ctx(), &download(State::Running));
+        assert!(v[0].starts_with("    7 big.iso") && v[0].ends_with("25%"));
+        assert_eq!(v[1].trim(), format!("{}{}", "█".repeat(16), "·".repeat(48)));
+        assert_eq!(
+            v[2].trim(),
+            "1.00 GB of 4.00 GB · 10.0 MB/s · 8 connections · 5 min left"
+        );
+        assert!(v.iter().all(|l| visible_len(l) <= 80));
+    }
+
+    #[test]
+    fn a_failed_download_says_why() {
+        let mut x = download(State::Failed);
+        x.error = Some("The file isn't there (404)".into());
+        let v = download_rows(&ctx(), &x);
+        assert!(v[0].ends_with("failed"));
+        assert_eq!(v[3].trim(), "The file isn't there (404)");
+    }
+
+    #[test]
+    fn presets_line_up_under_their_options() {
+        let line = |name: &str, changed| DownloadPresetView {
+            name: name.into(),
+            built_in: true,
+            options: Options::default(),
+            changed,
+        };
+        let d = Downloads {
+            preset: "Balanced".into(),
+            presets: vec![line("Balanced", 2), line("Fastest", 0)],
+            ..Default::default()
+        };
+        let p = presets_table(&ctx(), &d);
+        let column = p[0].find("connections").unwrap();
+        assert!(p[1].starts_with("● Balanced") && p[1].ends_with("2 changed"));
+        assert!(p[2].starts_with("○ Fastest"));
+        let at = |l: &str| l.chars().nth(column).unwrap();
+        assert_eq!((at(&p[1]), at(&p[2])), ('6', '6'));
     }
 }

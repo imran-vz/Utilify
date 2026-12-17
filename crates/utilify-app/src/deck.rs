@@ -1,7 +1,8 @@
 //! The deck: the window that drops from the status item.
 //!
-//! It has no tabs. At rest it is a grid of four live instruments (network,
-//! thermal and fans, storage, keep awake) over a line of system state.
+//! It has no tabs. At rest it is a grid of five live instruments (network,
+//! downloads, thermal and fans, storage, keep awake) over a line of system
+//! state.
 //! Pressing an instrument zooms it: it grows in place to fill the deck with
 //! everything it can do, and the others shrink into a rail down the left
 //! that stays live and takes a press to hop. Escape steps back out, and
@@ -22,6 +23,7 @@
 //! out once per snapshot, the slow-moving parts only when they change).
 
 mod awake;
+mod downloads;
 mod draw;
 mod kit;
 mod logic;
@@ -45,6 +47,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
 use theme::{Ink, ty};
+use utilify_core::downloads::DownloadSettings;
 use utilify_core::fans::FanSettings;
 use utilify_core::settings::Settings;
 
@@ -107,16 +110,18 @@ pub enum Panel {
     Storage,
     Awake,
     Fans,
+    Downloads,
     Settings,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 6] = [
+    pub const ALL: [Panel; 7] = [
         Panel::Overview,
         Panel::Network,
         Panel::Storage,
         Panel::Awake,
         Panel::Fans,
+        Panel::Downloads,
         Panel::Settings,
     ];
 
@@ -127,6 +132,7 @@ impl Panel {
             Panel::Storage => "storage",
             Panel::Awake => "awake",
             Panel::Fans => "fans",
+            Panel::Downloads => "downloads",
             Panel::Settings => "settings",
         }
     }
@@ -136,14 +142,15 @@ impl Panel {
         Self::ALL.into_iter().find(|p| p.name() == name)
     }
 
-    /// The order the number keys and next/previous walk them in: the grid,
-    /// the instruments as they sit on it, then the system panel.
-    const WALK: [Panel; 6] = [
+    /// The order next and previous walk them in: the grid, the instruments
+    /// as the rail lists them, then the system panel.
+    const WALK: [Panel; 7] = [
         Panel::Overview,
         Panel::Network,
         Panel::Fans,
         Panel::Storage,
         Panel::Awake,
+        Panel::Downloads,
         Panel::Settings,
     ];
 
@@ -152,24 +159,38 @@ impl Panel {
         Self::WALK[logic::wrap(i, Self::WALK.len(), forward)]
     }
 
-    /// The panel a number key asks for: 0 the grid, 1 to 4 the instruments,
+    /// The panel a key asks for: 0 the grid, 1 to 4 and D the instruments,
     /// 5 the system panel.
-    fn for_digit(c: char) -> Option<Panel> {
-        Self::WALK.get(c.to_digit(10)? as usize).copied()
+    fn for_key(c: char) -> Option<Panel> {
+        Some(match c {
+            '0' => Panel::Overview,
+            '5' => Panel::Settings,
+            c => Inst::ALL
+                .into_iter()
+                .find(|i| i.cap() == c.to_ascii_uppercase())?
+                .panel(),
+        })
     }
 }
 
-/// The four instruments, in the order they sit on the grid.
+/// The five instruments, in the order the rail lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Inst {
     Network,
     Thermal,
     Storage,
     Awake,
+    Downloads,
 }
 
 impl Inst {
-    const ALL: [Inst; 4] = [Inst::Network, Inst::Thermal, Inst::Storage, Inst::Awake];
+    const ALL: [Inst; 5] = [
+        Inst::Network,
+        Inst::Thermal,
+        Inst::Storage,
+        Inst::Awake,
+        Inst::Downloads,
+    ];
 
     fn panel(self) -> Panel {
         match self {
@@ -177,6 +198,7 @@ impl Inst {
             Inst::Thermal => Panel::Fans,
             Inst::Storage => Panel::Storage,
             Inst::Awake => Panel::Awake,
+            Inst::Downloads => Panel::Downloads,
         }
     }
 
@@ -184,9 +206,15 @@ impl Inst {
         Self::ALL.iter().position(|i| *i == self).unwrap_or(0)
     }
 
-    /// Its number key.
-    fn digit(self) -> char {
-        (b'1' + self.index() as u8) as char
+    /// The key that opens it, as drawn on its cap.
+    fn cap(self) -> char {
+        match self {
+            Inst::Network => '1',
+            Inst::Thermal => '2',
+            Inst::Storage => '3',
+            Inst::Awake => '4',
+            Inst::Downloads => 'D',
+        }
     }
 
     fn key(self) -> &'static str {
@@ -195,6 +223,7 @@ impl Inst {
             Inst::Thermal => "thermal",
             Inst::Storage => "storage",
             Inst::Awake => "awake",
+            Inst::Downloads => "downloads",
         }
     }
 
@@ -204,22 +233,26 @@ impl Inst {
             Inst::Thermal => "Thermal and fans",
             Inst::Storage => "Storage",
             Inst::Awake => "Keep awake",
+            Inst::Downloads => "Downloads",
         }
     }
 
     /// Where it sits on the grid: `[x, y, w, h]`.
     fn home(self) -> [f32; 4] {
         match self {
-            Inst::Network => [12.0, 12.0, 444.0, 264.0],
+            Inst::Network => [12.0, 12.0, 444.0, 188.0],
+            Inst::Downloads => [12.0, 208.0, 444.0, 68.0],
             Inst::Thermal => [464.0, 12.0, 244.0, 208.0],
             Inst::Storage => [12.0, 284.0, 444.0, 148.0],
             Inst::Awake => [464.0, 228.0, 244.0, 204.0],
         }
     }
 
-    /// Its slot in the rail.
+    /// Its slot in the rail, under the way back to the grid. Downloads has
+    /// the least to say and gets the low one.
     fn slot(self) -> [f32; 4] {
-        [PAD, 48.0 + self.index() as f32 * 94.0, RAIL_W, 86.0]
+        let h = if self == Inst::Downloads { 40.0 } else { 78.0 };
+        [PAD, 48.0 + self.index() as f32 * 86.0, RAIL_W, h]
     }
 
     /// Where it sits, and how much of itself it shows, while the deck is
@@ -251,6 +284,9 @@ pub(crate) enum Size {
 pub(crate) enum Undo {
     Settings(Box<Settings>),
     Fans(Box<FanSettings>),
+    Downloads(Box<DownloadSettings>),
+    /// The download with this id, taken off the list.
+    Download(u64),
 }
 
 /// A short confirmation along the deck's bottom edge.
@@ -278,6 +314,12 @@ pub(crate) struct Ui {
     preset_name: TextEdit,
     renaming: Option<String>,
     preset_hint: Option<String>,
+    /// The link being typed and what's wrong with it, and the same for the
+    /// name of a download preset.
+    link: TextEdit,
+    link_hint: Option<String>,
+    download_preset: TextEdit,
+    download_hint: Option<String>,
     /// The storage history sample under the pointer.
     storage_hover: Option<usize>,
     /// Reset was pressed once; a second press before this confirms it.
@@ -292,8 +334,10 @@ impl Ui {
         for a in &self.apps {
             (a.pid, &a.name).hash(h);
         }
-        let e = &self.preset_name;
-        (&e.text, e.anchor, e.focus, e.focused).hash(h);
+        for e in [&self.preset_name, &self.link, &self.download_preset] {
+            (&e.text, e.anchor, e.focus, e.focused).hash(h);
+        }
+        (&self.link_hint, &self.download_hint).hash(h);
         (&self.renaming, &self.preset_hint, self.storage_hover).hash(h);
         self.reset_until.is_some().hash(h);
     }
@@ -307,6 +351,8 @@ pub(crate) struct Digest {
     /// Disk usage and its stored history.
     pub disk: u64,
     pub fan_settings: u64,
+    /// The download options and presets, not the list.
+    pub downloads: u64,
     pub speed_test: u64,
     /// Power, thermal state, the health checks, problems, login, workbench.
     pub system: u64,
@@ -336,6 +382,7 @@ impl Digest {
             settings: digest(&s.settings),
             disk: digest(&(&s.disk, &s.disk_history)),
             fan_settings: digest(&s.fan_settings),
+            downloads: digest(&s.download_settings),
             speed_test: digest(&s.speed_test),
             system: digest(&system_parts(s)),
         }
@@ -356,6 +403,9 @@ impl Digest {
         }
         if old.fan_settings != new.fan_settings {
             self.fan_settings = digest(&new.fan_settings);
+        }
+        if old.download_settings != new.download_settings {
+            self.downloads = digest(&new.download_settings);
         }
         if old.speed_test != new.speed_test {
             self.speed_test = digest(&new.speed_test);
@@ -433,6 +483,7 @@ impl Deck {
             match inst {
                 Inst::Network => network::live(self, size, w, h),
                 Inst::Thermal => thermal::live(self, size, w, h),
+                Inst::Downloads => downloads::live(self, size, w, h),
                 Inst::Storage | Inst::Awake => {}
             }
         }
@@ -530,6 +581,7 @@ fn version_core(d: &Deck, inst: Inst, size: Size) -> u64 {
         Inst::Thermal => thermal::version(d, size, &mut h),
         Inst::Storage => storage::version(d, &mut h),
         Inst::Awake => awake::version(d, &mut h),
+        Inst::Downloads => downloads::version(d, size, &mut h),
     }
     if size == Size::Full {
         d.ui.hash(&mut h);
@@ -561,7 +613,9 @@ fn view(d: &Deck, cx: &mut Cx<Deck>) -> El {
         .w_full()
         .h_full()
         .fill(k.ground)
-        .motion(ZOOM);
+        .motion(ZOOM)
+        // ⌘V with no field focused.
+        .on_paste(downloads::pasted);
     for inst in Inst::ALL {
         let ([x, y, w, h], size) = inst.place(d.panel);
         let body = body(d, &k, inst, size, w, h);
@@ -626,6 +680,7 @@ fn body(d: &Deck, k: &Ink, inst: Inst, size: Size, w: f32, h: f32) -> El {
                 Inst::Thermal => thermal::build(d, k, size, w, h),
                 Inst::Storage => storage::build(d, k, size, w, h),
                 Inst::Awake => awake::build(d, k, size, w, h),
+                Inst::Downloads => downloads::build(d, k, size, w, h),
             };
             el().key(format!("{}/{size:?}", inst.key()))
                 .absolute(0.0, 0.0)
@@ -643,6 +698,7 @@ pub(crate) fn rail_name(inst: Inst) -> &'static str {
         Inst::Thermal => "THERMAL",
         Inst::Storage => "STORAGE",
         Inst::Awake => "AWAKE",
+        Inst::Downloads => "DOWNLOADS",
     }
 }
 
@@ -670,13 +726,13 @@ fn rail_home(k: &Ink) -> El {
 
 /// The header of a zoomed module: its key and name, a line about it, and
 /// the way back.
-pub(crate) fn full_header(d: &Deck, k: &Ink, digit: char, name: &str, about: El) -> El {
+pub(crate) fn full_header(d: &Deck, k: &Ink, cap: char, name: &str, about: El) -> El {
     row()
         .w_full()
         .h(22.0)
         .center_y()
         .gap(12.0)
-        .child(kit::tag(d, k, digit, name, 2.0, false))
+        .child(kit::tag(d, k, cap, name, 2.0, false))
         .child(el().grow(1.0).min_w(0.0).child(about))
         .child(kit::button(
             k,
@@ -722,6 +778,10 @@ fn toast(k: &Ink, t: &Toast) -> El {
                         Undo::Fans(before) => {
                             d.run(move |m| m.update_fan_settings(|s, _| *s = *before))
                         }
+                        Undo::Downloads(before) => {
+                            d.run(move |m| m.update_download_settings(|s| *s = *before))
+                        }
+                        Undo::Download(id) => d.run(move |m| m.with_downloads(|s| s.restore(id))),
                     }
                 }),
         );
@@ -741,7 +801,7 @@ fn close() {
     }
 }
 
-/// Keys the focused control left: Escape steps out, numbers jump.
+/// Keys the focused control left: Escape steps out, numbers and D jump.
 fn on_key(d: &mut Deck, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let m = ev.mods;
     match &ev.key {
@@ -757,15 +817,17 @@ fn on_key(d: &mut Deck, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('q') => tx.quit(),
         Key::Command('b') => crate::open_workbench(),
         Key::Command(',') => d.show(Panel::Settings),
+        // Straight to typing a link.
+        Key::Command('d') => downloads::ask_for_link(d, tx),
         Key::Command(']' | '}') => d.show(d.panel.step(true)),
         Key::Command('[' | '{') => d.show(d.panel.step(false)),
-        Key::Command(c) => match Panel::for_digit(*c) {
+        Key::Command(c) => match Panel::for_key(*c) {
             Some(p) => d.show(p),
             None => return false,
         },
         Key::Text(t) if !(m.cmd || m.ctrl || m.alt) => {
             let mut chars = t.chars();
-            match (chars.next().and_then(Panel::for_digit), chars.next()) {
+            match (chars.next().and_then(Panel::for_key), chars.next()) {
                 (Some(p), None) => d.show(p),
                 _ => return false,
             }

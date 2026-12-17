@@ -116,7 +116,7 @@ fn tile(d: &Deck, k: &Ink, w: f32, h: f32) -> El {
                 .w_full()
                 .h(11.0)
                 .center_y()
-                .child(kit::tag(d, k, Inst::Awake.digit(), "AWAKE", 1.0, false))
+                .child(kit::tag(d, k, Inst::Awake.cap(), "AWAKE", 1.0, false))
                 .child(spacer())
                 .child(kit::chip(k, if on { "holding" } else { "idle" }, on)),
         )
@@ -154,11 +154,11 @@ fn mini(d: &Deck, k: &Ink, w: f32) -> El {
     let tw = ((w - 16.0) / 2.0) as i32;
     col()
         .padding(8.0)
-        .gap(7.0)
+        .gap(4.0)
         .child(kit::tag(
             d,
             k,
-            Inst::Awake.digit(),
+            Inst::Awake.cap(),
             rail_name(Inst::Awake),
             1.0,
             false,
@@ -527,7 +527,7 @@ fn full(d: &Deck, k: &Ink, w: f32, h: f32) -> El {
         .child(full_header(
             d,
             k,
-            Inst::Awake.digit(),
+            Inst::Awake.cap(),
             "AWAKE",
             row()
                 .gap(8.0)

@@ -24,6 +24,8 @@ use utilify_core::awake::{
 };
 use utilify_core::disk::DiskUsage;
 use utilify_core::disk_history::{self, DiskHistory};
+use utilify_core::downloads::service::{Add, DownloadService};
+use utilify_core::downloads::{self, DownloadSettings, State};
 use utilify_core::fans::client::HelperPaths;
 use utilify_core::fans::service::{FanService, FanSnapshot, SensorDemand};
 use utilify_core::fans::{self, FanSettings};
@@ -64,6 +66,7 @@ pub struct Problem {
 enum Store {
     Settings,
     Fans,
+    Downloads,
     Awake,
     DiskHistory,
 }
@@ -73,6 +76,7 @@ impl Store {
         match self {
             Store::Settings => "save-settings",
             Store::Fans => "save-fans",
+            Store::Downloads => "save-downloads",
             Store::Awake => "save-awake",
             Store::DiskHistory => "save-disk-history",
         }
@@ -82,6 +86,7 @@ impl Store {
         match self {
             Store::Settings => "your settings",
             Store::Fans => "your fan presets",
+            Store::Downloads => "your download options",
             Store::Awake => "the keep-awake total",
             Store::DiskHistory => "the storage history",
         }
@@ -144,6 +149,12 @@ pub struct Model {
     /// When `utilifyctl` last asked for the sensors; they're read for a
     /// while after ([`crate::control::SENSORS_FOR`]).
     pub cli_sensors_at: Option<Instant>,
+    /// The download list as the download thread last showed it. `None`
+    /// until it has.
+    downloads: Option<Arc<downloads::Snapshot>>,
+    pub download_settings: DownloadSettings,
+    download_settings_path: Option<PathBuf>,
+    download_service: Option<DownloadService>,
     pub power: PowerState,
     power_read_at: Option<Instant>,
     /// The last self-check results, and when they ran.
@@ -162,6 +173,7 @@ impl Model {
         let disk_history_path = disk_history::default_path();
         let awake_path = awake::default_path();
         let fan_settings_path = fans::default_path();
+        let download_settings_path = downloads::default_path();
         Self {
             engine,
             monitor: Monitor::default(),
@@ -200,6 +212,13 @@ impl Model {
             fan_service: None,
             fan_sensors_wanted: SensorDemand::None,
             cli_sensors_at: None,
+            downloads: None,
+            download_settings: download_settings_path
+                .as_deref()
+                .map(downloads::load)
+                .unwrap_or_default(),
+            download_settings_path,
+            download_service: None,
             power: power::read(),
             power_read_at: Some(Instant::now()),
             health: Vec::new(),
@@ -236,6 +255,10 @@ impl Model {
                 .fan_settings_path
                 .as_ref()
                 .map(|p| fans::save(p, &self.fan_settings)),
+            Store::Downloads => self
+                .download_settings_path
+                .as_ref()
+                .map(|p| downloads::save(p, &self.download_settings)),
             Store::Awake => self
                 .awake_path
                 .as_ref()
@@ -427,6 +450,74 @@ impl Model {
         ));
     }
 
+    /// Start the download thread. It takes up what the last launch left
+    /// unfinished, and sleeps when there's nothing to do.
+    fn start_downloads(&mut self) {
+        let tx = self.engine.tx.clone();
+        self.download_service = Some(DownloadService::spawn(
+            self.download_settings.clone(),
+            downloads::default_queue_path(),
+            move |snapshot| {
+                let _ = tx.send(Msg::Downloads(Box::new(snapshot)));
+            },
+        ));
+    }
+
+    /// Every download.
+    pub fn downloads(&self) -> Arc<downloads::Snapshot> {
+        self.downloads.clone().unwrap_or_default()
+    }
+
+    /// Take in a new download list. Returns what to post about it.
+    fn set_downloads(&mut self, new: downloads::Snapshot) -> Vec<Notice> {
+        match &new.save_error {
+            Some(e) => self.set_problem(Problem {
+                id: "save-download-list",
+                status: Health::Fail,
+                title: "Couldn't save the download list".into(),
+                detail: format!("{e}. Downloads go on, but quitting now would lose track of them."),
+                dismissable: false,
+            }),
+            None => self.clear_problem("save-download-list"),
+        }
+        let new = Arc::new(new);
+        let notices = match self.downloads.replace(new.clone()) {
+            Some(old) => download_notices(&old, &new, disk_history::unix_now()),
+            // What the last launch left: nothing that happened just now.
+            None => Vec::new(),
+        };
+        if self.settings.notify_enabled && self.settings.notify_download {
+            notices
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Start downloads. Their ids, in order.
+    pub fn add_downloads(&mut self, adds: Vec<Add>) -> Vec<u64> {
+        match &mut self.download_service {
+            Some(s) => adds.into_iter().map(|a| s.add(a)).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// Pause, resume or remove downloads.
+    pub fn with_downloads(&self, f: impl FnOnce(&DownloadService)) {
+        if let Some(s) = &self.download_service {
+            f(s);
+        }
+    }
+
+    /// Change the download options or presets, persist them, and apply them
+    /// now, to running downloads too.
+    pub fn update_download_settings(&mut self, f: impl FnOnce(&mut DownloadSettings)) {
+        f(&mut self.download_settings);
+        self.save(Store::Downloads);
+        if let Some(s) = &self.download_service {
+            s.set_settings(self.download_settings.clone());
+        }
+    }
+
     /// The fans as last read, for edits that depend on them.
     pub fn fan_infos(&self) -> Vec<FanInfo> {
         self.fans.fans.iter().map(|f| f.info).collect()
@@ -561,10 +652,11 @@ impl Model {
         Signals {
             down_rate: self.monitor.rates().down,
             file_downloading: mode == Some(Mode::WhileFileDownloading)
-                && self
-                    .downloads_dir
-                    .as_deref()
-                    .is_some_and(awake::downloads_in_progress),
+                && (self.downloads.as_ref().is_some_and(|d| d.active() > 0)
+                    || self
+                        .downloads_dir
+                        .as_deref()
+                        .is_some_and(awake::downloads_in_progress)),
             app_running: matches!(mode, Some(Mode::WhileApp(pid)) if awake::process_alive(pid)),
         }
     }
@@ -686,7 +778,8 @@ impl Model {
     }
 
     /// On quit: end the session so its last stretch is saved, release the
-    /// assertion, and put the fans back to automatic.
+    /// assertion, put the fans back to automatic, and save how far the
+    /// downloads got.
     fn shutdown(&mut self) {
         self.keep_awake.stop(Instant::now());
         self.sync_awake();
@@ -695,6 +788,11 @@ impl Model {
         {
             // The helper restores them when our connection closes anyway.
             log::warn!("The fan thread didn't stop in time");
+        }
+        if let Some(service) = self.download_service.take()
+            && !service.shutdown(Duration::from_secs(2))
+        {
+            log::warn!("The download thread didn't stop in time");
         }
     }
 
@@ -719,6 +817,53 @@ impl Model {
         self.sync_sensor_demand();
     }
 }
+
+/// What to post when the list goes from `old` to `new`: downloads that
+/// finished or gave up in between.
+fn download_notices(old: &downloads::Snapshot, new: &downloads::Snapshot, now: u64) -> Vec<Notice> {
+    let just_ended = |d: &&downloads::Download| {
+        matches!(d.state, State::Done | State::Failed)
+            && match old.get(d.id) {
+                Some(before) => before.state != d.state,
+                // Over before it was ever shown, unless it's an old one that
+                // an Undo brought back.
+                None => now.saturating_sub(d.added) < 10,
+            }
+    };
+    new.list
+        .iter()
+        .filter(just_ended)
+        .map(|d| match d.state {
+            State::Done => Notice {
+                tag: format!("{DOWNLOAD_TAG}{}", d.id),
+                title: "Download finished".into(),
+                body: format!(
+                    "{} · {}",
+                    d.name,
+                    utilify_core::format::bytes(d.size.unwrap_or(d.done))
+                ),
+                actions: vec![NoticeAction {
+                    id: ACTION_REVEAL.into(),
+                    label: "Show in Finder".into(),
+                }],
+            },
+            _ => Notice {
+                tag: format!("{DOWNLOAD_TAG}{}", d.id),
+                title: "Download failed".into(),
+                body: format!("{}: {}", d.name, d.error.as_deref().unwrap_or("stopped")),
+                actions: vec![NoticeAction {
+                    id: ACTION_RETRY.into(),
+                    label: "Try Again".into(),
+                }],
+            },
+        })
+        .collect()
+}
+
+/// A download's notifications are tagged with this and its id.
+pub const DOWNLOAD_TAG: &str = "download-";
+pub const ACTION_REVEAL: &str = "download-reveal";
+pub const ACTION_RETRY: &str = "download-retry";
 
 /// Files that didn't parse at launch and were set aside, as one notice.
 fn recovered_problems() -> Vec<Problem> {
@@ -802,6 +947,10 @@ pub struct Snapshot {
     pub awake_total: Duration,
     pub fans: FanSnapshot,
     pub fan_settings: FanSettings,
+    pub downloads: Arc<downloads::Snapshot>,
+    /// When this was taken, in seconds since 1970, as downloads note it.
+    pub downloads_at: u64,
+    pub download_settings: DownloadSettings,
     pub power: PowerState,
     pub health: Vec<Check>,
     pub health_at: Option<Instant>,
@@ -833,6 +982,9 @@ impl Model {
             awake_total: self.keep_awake.total(),
             fans: self.fans.clone(),
             fan_settings: self.fan_settings.clone(),
+            downloads: self.downloads(),
+            downloads_at: disk_history::unix_now(),
+            download_settings: self.download_settings.clone(),
             power: self.power,
             health: self.health.clone(),
             health_at: self.health_at,
@@ -849,6 +1001,7 @@ type Job = Box<dyn FnOnce(&mut Model) + Send>;
 enum Msg {
     Job(Job),
     Fans(Box<FanSnapshot>),
+    Downloads(Box<downloads::Snapshot>),
     /// The deck opened or closed.
     Watching,
     Shutdown(mpsc::Sender<()>),
@@ -881,6 +1034,7 @@ impl Engine {
         spawn("engine", move || {
             let mut model = Model::new(handle.clone(), settings, settings_path);
             model.start_fans();
+            model.start_downloads();
             let mut next = Instant::now();
             loop {
                 let now = Instant::now();
@@ -916,6 +1070,17 @@ impl Engine {
                         // open deck needs it sooner.
                         if handle.watching() {
                             on_change(&model, true);
+                        }
+                    }
+                    Ok(Msg::Downloads(snapshot)) => {
+                        let notices = model.set_downloads(*snapshot);
+                        if handle.watching() {
+                            on_change(&model, true);
+                        } else {
+                            for notice in &notices {
+                                log::info!("Notifying: {}", notice.title);
+                                crate::notify::post(notice);
+                            }
                         }
                     }
                     Ok(Msg::Watching) => {
@@ -1012,4 +1177,54 @@ fn thermal_state() -> Thermal {
 #[cfg(not(target_os = "macos"))]
 fn thermal_state() -> Thermal {
     Thermal::Nominal
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use utilify_core::downloads::{Download, Snapshot as List};
+
+    #[test]
+    fn a_download_is_announced_once_when_it_ends() {
+        let d = |id, state, added| Download {
+            id,
+            url: "https://a.com/x".into(),
+            name: format!("{id}.zip"),
+            dir: "/tmp".into(),
+            state,
+            size: Some(2_000_000),
+            done: 0,
+            rate: 0.0,
+            connections: 0,
+            pieces: Vec::new(),
+            heads: Vec::new(),
+            error: (state == State::Failed).then(|| "The file isn't there (404)".into()),
+            note: None,
+            added,
+            finished: None,
+        };
+        let list = |list: Vec<Download>| List {
+            list,
+            save_error: None,
+        };
+        let before = list(vec![
+            d(1, State::Running, 0),
+            d(2, State::Running, 0),
+            d(3, State::Done, 0),
+        ]);
+        let after = list(vec![
+            d(1, State::Done, 0),
+            d(2, State::Failed, 0),
+            d(3, State::Done, 0),
+            // Failed at once, and an old one brought back by Undo.
+            d(4, State::Failed, 999),
+            d(5, State::Done, 10),
+        ]);
+        let notices = download_notices(&before, &after, 1_000);
+        let tags: Vec<&str> = notices.iter().map(|n| n.tag.as_str()).collect();
+        assert_eq!(tags, ["download-1", "download-2", "download-4"]);
+        assert_eq!(notices[0].body, "1.zip · 2.00 MB");
+        assert_eq!(notices[1].body, "2.zip: The file isn't there (404)");
+        assert!(download_notices(&after, &after, 1_000).is_empty());
+    }
 }
