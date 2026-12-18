@@ -584,3 +584,27 @@ for encodings, formats and crypto, with our code as the CyberChef adapter.
   links are full duplex.
 - The "primary" interface is the active `enN` port that has carried the most
   traffic since boot.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). To report a vulnerability, see
+[SECURITY.md](SECURITY.md).
+
+## Licence
+
+Utilify is released under the MIT licence. See [LICENSE](LICENSE).
+
+Some of what's in this repository is other people's work, under their own
+licences:
+
+- The workbench's operation names, arguments and defaults, and the test
+  vectors in `workbench/utilify-chef/tests/vectors/cyberchef.json`, come from
+  [CyberChef](https://github.com/gchq/CyberChef) (Crown Copyright 2016,
+  Apache License 2.0).
+- `vendor/block` is a patched copy of Steven Sheldon's
+  [block](https://github.com/SSheldon/rust-block) crate (MIT).
+- The Geist, Geist Mono and Lilex fonts in `assets/fonts` and
+  `marketing/fonts` are under the SIL Open Font License. Each has its
+  `OFL.txt` beside it.
+- `assets/themes/zed-one.json` is MIT. Its licence is
+  `assets/themes/LICENSE-one-theme.txt`.
