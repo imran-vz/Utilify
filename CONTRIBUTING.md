@@ -10,9 +10,15 @@ section has the commands for running a debug build, the environment variables
 debug builds read, and how to try fan control against a fake helper without
 touching the real fans.
 
-The workbench lives in its own workspace (`workbench/`) and needs a checkout
-of `utilify-codecs` next to this repository. Everything else builds without
-it.
+The workbench lives in its own workspace (`workbench/`) and needs
+[utilify-codecs](https://github.com/imran-vz/utilify-codecs) checked out next
+to this repository:
+
+```sh
+git clone https://github.com/imran-vz/utilify-codecs ../utilify-codecs
+```
+
+Everything else builds without it.
 
 ## Before you open a pull request
 
