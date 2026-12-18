@@ -7,19 +7,19 @@
     <link rel="icon" type="image/svg+xml" href="images/favicon.svg" />
     <link rel="icon" type="image/png" sizes="64x64" href="images/favicon.png" />
     <link rel="apple-touch-icon" href="images/apple-touch-icon.png" />
-    <title>Utilify · Network and storage in your macOS menu bar</title>
+    <title>Utilify · Menu-bar utilities for macOS, in Rust</title>
     <meta
       name="description"
-      content="Utilify is a small, open-source set of macOS menu-bar utilities written in Rust: live network rates and storage, a speed test, keep awake, fan control and a CyberChef-style data workbench."
+      content="Utilify is a small, open-source set of macOS menu-bar utilities written in Rust: network speed and storage in the menu bar, a speed test, fan control, keep awake, parallel downloads and a CyberChef-style data workbench."
     />
-    <meta property="og:title" content="Utilify · Your network, in the menu bar" />
+    <meta property="og:title" content="Utilify · Your Mac, at a glance" />
     <meta
       property="og:description"
-      content="Open-source macOS menu-bar utilities in Rust: network and storage, keep awake, fan control and a data workbench."
+      content="Open-source macOS menu-bar utilities in Rust: network and storage, fan control, keep awake, parallel downloads and a data workbench."
     />
     <meta property="og:image" content="https://utilify.imran.codes/images/og.png" />
     <meta property="og:url" content="https://utilify.imran.codes/" />
-    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:card" content="summary_large_image" />
     <link rel="preload" href="fonts/Geist-Regular.ttf" as="font" type="font/ttf" crossorigin />
     <style>
       /* The app's own fonts (assets/fonts): Geist for the UI, Geist Mono for
@@ -52,7 +52,7 @@
       }
 
       :root {
-        /* The dashboard's palette (crates/utilify-app/src/ui.rs). */
+        /* The app's palette. */
         --bg: #0c0c0c;
         --panel: #0f0f0f;
         --panel-border: #1e1e1e;
@@ -169,7 +169,7 @@
         pointer-events: none;
       }
 
-      /* ── Buttons and keys (the dashboard's buttons, at page scale) ── */
+      /* ── Buttons and keys (the app's buttons, at page scale) ── */
       .btn {
         display: inline-flex;
         align-items: center;
@@ -426,15 +426,17 @@
       }
       .nw-item svg {
         display: block;
-        height: 18px;
+        height: 22px;
         overflow: visible;
+        --down: #30d158;
+        --up: #ffd60a;
       }
-      /* The dashboard card, as it drops down under the status item. */
+      /* The deck, as it drops down under the status item. */
       .popover {
         position: absolute;
         top: 36px;
-        /* Narrow enough that the tallest tab (Network) fits on the desk. */
-        width: 280px;
+        /* The deck is 720 by 480 points; this leaves some desk around it. */
+        width: 640px;
         filter: drop-shadow(0 22px 34px rgba(0, 0, 0, 0.6));
         opacity: 0;
         transform: translateY(-4px);
@@ -444,8 +446,9 @@
           transform 0.18s;
       }
       .popover img {
+        display: block;
         width: 100%;
-        border-radius: 5px;
+        height: auto;
       }
       /* Tabs taller than the desk scroll in the app; here they fade out. */
       .popover.tall {
@@ -598,7 +601,7 @@
       }
       .icon-wrap {
         position: relative;
-        width: min(100%, 620px);
+        width: min(100%, 400px);
       }
       .anatomy-stage svg.big {
         display: block;
@@ -607,9 +610,13 @@
         color: #f2f2f2;
         overflow: visible;
         transition: color 0.3s;
+        --down: #30d158;
+        --up: #ffd60a;
       }
       .anatomy-stage.light svg.big {
         color: #1a1a1a;
+        --down: #12702c;
+        --up: #945800;
       }
       .callouts {
         display: grid;
@@ -658,7 +665,7 @@
         justify-content: flex-end;
         margin-bottom: 12px;
       }
-      /* The dashboard's segmented control. */
+      /* A segmented control. */
       .seg {
         display: flex;
         padding: 3px;
@@ -688,35 +695,24 @@
         outline-offset: -2px;
       }
 
-      /* Clickable tabs over a dashboard screenshot. The box matches the
-         screenshot's top 678x240 px, so the hit areas scale with the image. */
+      /* Clickable regions over a deck screenshot, placed in percentages of
+         the 720 by 480 point deck so they scale with the image. */
       .tabbed {
         position: relative;
       }
       .tabbed .hit {
         position: absolute;
-        inset: 0 0 auto 0;
-        aspect-ratio: 678 / 240;
+        inset: 0;
         pointer-events: none;
-      }
-      .tabbed .hit .tabs {
-        position: absolute;
-        left: 2.21%;
-        width: 95.58%;
-        top: 59.17%;
-        height: 39.58%;
-        display: grid;
-        grid-template-columns: repeat(6, 1fr);
-        padding: 0.8%;
-        gap: 0.5%;
       }
       .tabbed .hit button {
         all: unset;
+        position: absolute;
         pointer-events: auto;
         cursor: pointer;
-        border-radius: 3px;
+        border-radius: 4px;
       }
-      .tabbed .hit .tabs button:not([aria-pressed="true"]):hover {
+      .tabbed .hit button:hover {
         background: rgba(255, 255, 255, 0.05);
       }
       .tabbed .hit button:focus-visible {
@@ -724,36 +720,41 @@
         outline-offset: 1px;
       }
 
-      /* ── Dashboard ─────────────────────────────────────── */
-      .dash {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
-      }
+      /* ── Deck ──────────────────────────────────────────── */
       .dash-media {
         display: grid;
-        place-items: start center;
+        place-items: center;
         padding: 36px 24px;
-        border-right: 1px solid var(--rail);
+        border-bottom: 1px solid var(--rail);
         background: radial-gradient(70% 60% at 50% 40%, rgba(255, 255, 255, 0.045), transparent 70%);
       }
       .dash-media .tabbed {
-        width: min(100%, 340px);
+        width: min(100%, 720px);
         /* Clear the sticky header when scrolled to from the list. */
         scroll-margin-top: 64px;
       }
       .dash-media img {
+        display: block;
         width: 100%;
-        border-radius: 5px;
+        height: auto;
         filter: drop-shadow(0 26px 40px rgba(0, 0, 0, 0.7));
       }
       .dash-list {
         list-style: none;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
       }
       .dash-list li {
-        padding: 18px 36px 18px 30px;
+        padding: 18px 27px 20px;
         border-bottom: 1px solid var(--rail);
         cursor: pointer;
         transition: background 0.15s;
+      }
+      .dash-list li:not(:nth-child(3n + 1)) {
+        border-left: 1px solid var(--rail);
+      }
+      .dash-list li:nth-last-child(-n + 3) {
+        border-bottom: 0;
       }
       .dash-list li:hover {
         background: rgba(255, 255, 255, 0.02);
@@ -765,15 +766,12 @@
         outline: 2px solid var(--focus);
         outline-offset: -2px;
       }
-      .dash-list li:last-child {
-        border-bottom: 0;
-      }
       .dash-list h3 {
         display: flex;
         align-items: center;
         gap: 9px;
       }
-      /* Tab name, styled as the dashboard's selected segment. */
+      /* Instrument name, styled as a selected segment. */
       .tab-tag {
         padding: 2px 8px;
         border-radius: 7px;
@@ -912,7 +910,7 @@
         justify-content: center;
         gap: 8px;
       }
-      /* The dashboard's inset panel. */
+      /* An inset panel. */
       .term {
         position: relative;
         max-width: 560px;
@@ -1000,12 +998,17 @@
           border-left: 0;
           border-top: 1px solid var(--rail);
         }
-        .dash {
+        .dash-list {
           grid-template-columns: minmax(0, 1fr);
         }
-        .dash-media {
-          border-right: 0;
+        .dash-list li:not(:nth-child(3n + 1)) {
+          border-left: 0;
+        }
+        .dash-list li:nth-last-child(-n + 3) {
           border-bottom: 1px solid var(--rail);
+        }
+        .dash-list li:last-child {
+          border-bottom: 0;
         }
         .callouts {
           grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1091,7 +1094,7 @@
         </a>
         <nav class="nav-links" aria-label="Primary">
           <a href="#menu-bar">Menu bar</a>
-          <a href="#dashboard">Dashboard</a>
+          <a href="#deck">Deck</a>
           <a href="#details">Details</a>
           <a href="#install">Install</a>
         </nav>
@@ -1111,18 +1114,19 @@
       <div class="frame">
         <div class="news band" style="border-top: 0">
           <span>New:</span>
-          <a href="https://github.com/imran-vz/Utilify">keep awake, fan control and a CyberChef-style workbench, in a redesigned dashboard. Read the code on GitHub →</a>
+          <a href="https://github.com/imran-vz/Utilify">parallel downloads, and the whole app redrawn as a deck of live instruments. Read the code on GitHub →</a>
         </div>
 
         <!-- Hero -->
         <section class="band">
           <div class="gutter-grid" aria-hidden="true"></div>
           <div class="inner hero">
-            <h1>Your network, at a glance</h1>
+            <h1>Your Mac, at a glance</h1>
             <p>
-              Utilify is a small, open-source menu-bar monitor for macOS. Live
-              download and upload rates, a graph of recent traffic and your disk
-              usage, with a dashboard one click away.
+              Utilify is a small, open-source set of menu-bar utilities for
+              macOS. Network speed and disk use sit in the menu bar. One click
+              opens a deck with a speed test, fan control, keep awake and a
+              download manager.
             </p>
             <div class="actions">
               <a class="btn primary" href="#install">
@@ -1153,26 +1157,30 @@
                 </svg>
                 <div class="app-menus"><b>Finder</b><span>File</span><span>Edit</span><span>View</span><span>Window</span></div>
                 <div class="status">
-                  <button class="nw-item" id="nwItem" aria-haspopup="true" aria-expanded="false" aria-label="Utilify status item. Click for the dashboard, right-click for the menu.">
-                    <svg id="trayIcon" viewBox="0 0 94.5 18" width="94.5" height="18" fill="currentColor" aria-hidden="true"></svg>
+                  <button class="nw-item" id="nwItem" aria-haspopup="true" aria-expanded="false" aria-label="Utilify status item. Click for the deck, right-click for the menu.">
+                    <svg id="trayIcon" viewBox="0 0 58 22" width="58" height="22" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true"></svg>
                   </button>
                   <svg class="sys wide" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 3.2c2.2 0 4.2.9 5.7 2.3l1-1C13 2.8 10.6 1.8 8 1.8S3 2.8 1.3 4.5l1 1C3.8 4.1 5.8 3.2 8 3.2zm0 3c1.4 0 2.6.5 3.6 1.4l1-1C11.3 5.4 9.7 4.8 8 4.8s-3.3.6-4.6 1.8l1 1c1-.9 2.2-1.4 3.6-1.4zm0 3c.6 0 1.1.2 1.5.6L8 11.3 6.5 9.8c.4-.4.9-.6 1.5-.6z" /></svg>
                   <svg class="sys wide" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="1" y="4.5" width="12" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1" /><rect x="2.4" y="5.9" width="7.5" height="4.2" rx="1" /><rect x="13.6" y="6.6" width="1.3" height="2.8" rx=".6" /></svg>
                   <span class="wide" id="clock">Sun 18 Oct 9:41</span>
                 </div>
               </div>
-              <div class="popover tabbed" id="popover" role="dialog" aria-label="Utilify dashboard">
-                <img src="images/tab-overview.webp" alt="Utilify dashboard, Overview tab: a two-minute rate graph, the current download and upload rates, and a storage bar" width="678" height="1192" />
+              <div class="popover tabbed" id="popover" role="dialog" aria-label="Utilify deck">
+                <img src="images/deck-home.webp" alt="" width="1440" height="960" />
               </div>
               <div class="ctx" id="ctx" role="menu" aria-label="Utilify menu">
-                <div class="hl">Open Dashboard</div>
+                <div class="hl">Open Utilify</div>
+                <div class="hl">Open Workbench</div>
+                <hr />
+                <div class="hl sub">Keep Awake <span>›</span></div>
+                <div class="hl sub">Fans <span>›</span></div>
+                <div class="hl sub">Downloads <span>›</span></div>
                 <div class="hl sub">Refresh Every <span>›</span></div>
-                <div class="hl check">Show Speeds in Menu Bar</div>
                 <hr />
                 <div class="hl">Quit Utilify</div>
               </div>
               <div class="tip" id="tip" role="tooltip"></div>
-              <div class="demo-hint" id="hint">Click the status item for the dashboard, right-click for the menu, or hover for the numbers.</div>
+              <div class="demo-hint" id="hint">Click the status item for the deck, right-click for the menu, or hover for free space. Inside the deck, click an instrument to zoom in.</div>
             </div>
             </div>
           </div>
@@ -1182,11 +1190,11 @@
           <div class="inner pillars">
             <div>
               <h3>Always in view</h3>
-              <p>Rates, a 24-bar download graph and a storage bar, redrawn every tick in a few points of menu bar.</p>
+              <p>Network speed over how full the disk is, redrawn every tick in a few points of menu bar.</p>
             </div>
             <div>
               <h3>Native and light</h3>
-              <p>Rust from the counters to the pixels. No Dock icon, no helper, no background service.</p>
+              <p>Rust from the counters to the pixels. No Dock icon, and about 16 MB of memory while the deck is closed.</p>
             </div>
             <div>
               <h3>Numbers you can trust</h3>
@@ -1201,7 +1209,7 @@
             <div class="sec-head">
               <div>
                 <h2>Four readings in one status item</h2>
-                <p>The icon is an SVG drawn fresh each tick and shown as a template image, so it follows a light or dark menu bar like the system icons do.</p>
+                <p>The strip is drawn on the point grid in its own 5×7 pixel digits, so it's the same sharp picture on a Retina display and a plain one. It follows a light or dark menu bar.</p>
               </div>
             </div>
             <div class="anatomy">
@@ -1213,30 +1221,30 @@
               </div>
               <div class="anatomy-stage" id="anatomy">
                 <div class="icon-wrap">
-                  <svg class="big" id="bigIcon" viewBox="-1 -1 96.5 20" fill="currentColor" aria-label="Utilify menu-bar icon, enlarged" role="img"></svg>
-                  <span class="pin" style="left: 26.4%; top: -14%">1</span>
-                  <span class="pin" style="left: 26.4%; top: 114%">2</span>
-                  <span class="pin" style="left: 74.3%; top: -14%">3</span>
-                  <span class="pin" style="left: 74.3%; top: 114%">4</span>
+                  <svg class="big" id="bigIcon" viewBox="0 0 58 22" fill="currentColor" shape-rendering="crispEdges" aria-label="Utilify menu-bar strip, enlarged" role="img"></svg>
+                  <span class="pin" style="left: 20%; top: -16%">1</span>
+                  <span class="pin" style="left: 20%; top: 116%">2</span>
+                  <span class="pin" style="left: 75%; top: -16%">3</span>
+                  <span class="pin" style="left: 75%; top: 116%">4</span>
                 </div>
               </div>
               <div class="callouts">
-                <div><b><i>1</i>Download</b>Bytes received per second, ▼, always seven characters wide (<code>9.2MB/s</code>), so the item never jitters.</div>
-                <div><b><i>2</i>Upload</b>Bytes sent per second, ▲, a shade lighter. Turn both off from the menu if you only want the graph.</div>
-                <div><b><i>3</i>Graph</b>The last 24 download samples, one bar each, scaled to their peak. Quiet moments keep a faint stub.</div>
-                <div><b><i>4</i>Storage</b>The track is your startup disk, the solid fill is used space, and the rest is free.</div>
+                <div><b><i>1</i>Temperature</b>Any sensor you pick, CPU Core Average unless you change it, over a level bar. Off until you turn it on.</div>
+                <div><b><i>2</i>Fan speed</b>The fastest fan, in rpm. Its bar is solid up to the reading and dotted for the rest of the fan's range. Also off until you turn it on.</div>
+                <div><b><i>3</i>Network</b>Download and upload added together, in a fixed width so the item never jitters. Green with a ▼ when download is the larger, yellow with a ▲ when upload is.</div>
+                <div><b><i>4</i>Storage</b>How much of the startup disk is used. It always shows, so the item never shrinks to nothing.</div>
               </div>
             </div>
           </div>
         </section>
 
-        <!-- Dashboard -->
-        <section class="band" id="dashboard">
+        <!-- Deck -->
+        <section class="band" id="deck">
           <div class="inner">
             <div class="sec-head">
               <div>
-                <h2>One click for the full picture</h2>
-                <p>Left-click the status item and a dashboard drops down beneath it, in six tabs. It reopens on the tab you left, and clicking away closes it.</p>
+                <h2>One click for the whole deck</h2>
+                <p>Left-click the strip and the deck drops down beneath it. It has no tabs. At rest it's a grid of five live instruments. Press one and it grows to fill the deck, and the others shrink into a rail on the left that stays live.</p>
               </div>
             </div>
           </div>
@@ -1244,37 +1252,33 @@
             <div class="inner dash">
               <div class="dash-media">
                 <div class="tabbed" id="dashShot">
-                  <img src="images/tab-overview.webp" alt="Utilify dashboard, Overview tab: a two-minute rate graph, the current download and upload rates, and a storage bar" width="678" height="1192" loading="lazy" />
+                  <img src="images/deck-home.webp" alt="" width="1440" height="960" loading="lazy" />
                 </div>
               </div>
               <ul class="dash-list">
-                <li data-tab="overview" role="button" tabindex="0" aria-pressed="false">
-                  <h3><span class="tab-tag">Overview</span>Rates and storage at a glance</h3>
-                  <p>The last two minutes as bars, download above the line and upload below, with the peak. Then the current rates in large type, and how full your disk is.</p>
-                </li>
                 <li data-tab="network" role="button" tabindex="0" aria-pressed="false">
-                  <h3><span class="tab-tag">Network</span>Link and session</h3>
-                  <p>The same graph, plus the interface you're on, its link speed and how much of it is in use, and everything received and sent since Utilify started.</p>
+                  <h3><span class="tab-tag">Network</span>Rates and a speed test</h3>
+                  <p>A dithered graph with download above the line and upload below. Zoomed in, it adds totals since launch and a speed test that measures latency idle and under load, using macOS's built-in <code>networkQuality</code>.</p>
                 </li>
-                <li data-tab="network" role="button" tabindex="0" aria-pressed="false">
-                  <h3><span class="tab-tag">Network</span>Speed test on demand</h3>
-                  <p>Run a test and see download and upload next to your link rate, and latency idle and under load, rated Good, Fair or Poor. It uses macOS's built-in <code>networkQuality</code> and takes about 20 seconds.</p>
+                <li data-tab="thermal" role="button" tabindex="0" aria-pressed="false">
+                  <h3><span class="tab-tag">Thermal</span>Fans and temperatures</h3>
+                  <p>Leave each fan on automatic, pin it to a speed, or tie it to a sensor and two temperatures. Save setups as presets. Every temperature sensor is listed beside them. Setting speeds needs a small root helper, which the installer adds.</p>
                 </li>
                 <li data-tab="storage" role="button" tabindex="0" aria-pressed="false">
                   <h3><span class="tab-tag">Storage</span>30 days of disk use</h3>
-                  <p>Used space on your startup disk over the last 30 days, sampled every 15 minutes and kept across launches, with a dashed trend line and the average change per day.</p>
+                  <p>The startup disk as a matrix of blocks: used space is solid and free space is dots. Zoomed in, it charts used space over the last 30 days and lets you move the warning and critical lines.</p>
                 </li>
                 <li data-tab="awake" role="button" tabindex="0" aria-pressed="false">
                   <h3><span class="tab-tag">Awake</span>Keep the Mac awake</h3>
                   <p>Stay awake indefinitely, for a set time, until a clock time, while an app runs, while a file downloads, or while the network is busy. Choose whether the display and the lid may still sleep.</p>
                 </li>
-                <li data-tab="fans" role="button" tabindex="0" aria-pressed="false">
-                  <h3><span class="tab-tag">Fans</span>Fan control and temperatures</h3>
-                  <p>Leave each fan on automatic, pin it to a speed, or tie it to a sensor with a curve. Save setups as presets. Every temperature sensor is listed underneath. Setting speeds needs a small root helper, which the installer adds.</p>
+                <li data-tab="downloads" role="button" tabindex="0" aria-pressed="false">
+                  <h3><span class="tab-tag">Downloads</span>Several connections a file</h3>
+                  <p>Paste a link and the file is cut into pieces and fetched over up to 16 connections. The bar is a map of the file, so you can watch the gaps close. Pause, resume, or switch between four presets.</p>
                 </li>
-                <li data-tab="settings" role="button" tabindex="0" aria-pressed="false">
-                  <h3><span class="tab-tag">Settings</span>Your preferences</h3>
-                  <p>What the menu bar shows, where the storage bar turns yellow and red, which notifications you get, and the health checks that make sure everything still works. Quit is here too.</p>
+                <li data-tab="system" role="button" tabindex="0" aria-pressed="false">
+                  <h3><span class="tab-tag">System</span>Preferences and health</h3>
+                  <p>What the menu bar shows, which notifications you get, launch at login, and the health checks that make sure everything still works. Quit is here too.</p>
                 </li>
               </ul>
             </div>
@@ -1309,7 +1313,7 @@
             <div class="inner grid-3">
               <article class="card">
                 <h3>Storage in colour</h3>
-                <p>In the dashboard, the storage bar is green, then yellow from 50% used and red from 80%. Move either line in Settings.</p>
+                <p>The storage blocks are green, then yellow from 50% used and red from 80%. Move either line from the Storage instrument.</p>
                 <div class="zone" aria-label="Storage colour zones: yellow from 50%, red from 80%, disk now at 61%" role="img">
                   <div class="bar">
                     <span style="width: 50%; background: var(--ok)"></span>
@@ -1327,7 +1331,7 @@
               </article>
               <article class="card">
                 <h3>Nothing leaves your Mac</h3>
-                <p>No account and no analytics. The only network traffic of its own is the speed test, and only when you run it.</p>
+                <p>No account and no analytics. The only network traffic of its own is the speed test and the downloads you start.</p>
               </article>
             </div>
           </div>
@@ -1338,12 +1342,12 @@
           <div class="inner oss">
             <h2>Open Source</h2>
             <p>
-              Utilify is MIT licensed and built in the open, on the same stack as
-              <a href="https://github.com/imran-vz/Guidy">Guidy</a>: Rust, GPUI, <code>tray-icon</code> and resvg.
+              Utilify is MIT licensed and built in the open. It's a Rust workspace, and the
+              windows are drawn with <a href="https://github.com/anomalyco/rune">Rune</a>.
             </p>
             <div class="stats">
               <div><b>Rust</b><span>From counters to pixels</span></div>
-              <div><b>GPUI</b><span>The dashboard renderer</span></div>
+              <div><b>Rune</b><span>Draws the deck</span></div>
               <div><b>0</b><span>Accounts required</span></div>
               <div><b>MIT</b><span>Licence</span></div>
             </div>
@@ -1355,15 +1359,16 @@
           <div class="gutter-grid" aria-hidden="true"></div>
           <div class="inner cta">
             <h2>Put Utilify in your menu bar</h2>
-            <p>There are no signed builds yet. With a recent Rust toolchain, the install script builds the app, puts it in Applications and opens it. Re-run it after pulling to update.</p>
+            <p>There are no signed builds yet. With a recent Rust toolchain, the install script builds the app, puts it in Applications and opens it. The workbench is built from <code>utilify-codecs</code>, cloned next to it. Re-run the script after pulling to update.</p>
             <div class="actions">
               <a class="btn primary" href="https://github.com/imran-vz/Utilify#build-and-run">Build from source</a>
-              <a class="btn" href="https://github.com/imran-vz/Utilify/releases">Releases</a>
+              <a class="btn" href="https://github.com/imran-vz/Utilify#readme">Read the README</a>
             </div>
             <div class="term">
               <button class="copy" id="copy" type="button">Copy</button>
-              <pre id="cmds"><span>$ </span>git clone https://github.com/imran-vz/Utilify && cd Utilify
-<span>$ </span>./install.sh</pre>
+              <pre id="cmds"><span>$ </span>git clone https://github.com/imran-vz/Utilify
+<span>$ </span>git clone https://github.com/imran-vz/utilify-codecs
+<span>$ </span>cd Utilify && ./install.sh</pre>
             </div>
           </div>
         </section>
@@ -1376,13 +1381,12 @@
           <div class="inner">
             <div class="about">
               <a class="logo" href="#top"><img src="images/icon.webp" alt="" width="20" height="20" />Utilify</a>
-              <p class="fine">A macOS menu-bar monitor for network activity and storage. MIT licensed. Made by <a class="by" href="https://imran.codes">Imran</a>.</p>
+              <p class="fine">macOS menu-bar utilities for network, storage, fans, keep awake and downloads. MIT licensed. Made by <a class="by" href="https://imran.codes">Imran</a>.</p>
             </div>
             <div>
               <h4>Product</h4>
               <ul>
                 <li><a href="#install">Install</a></li>
-                <li><a href="https://github.com/imran-vz/Utilify/releases">Releases</a></li>
                 <li><a href="https://github.com/imran-vz/Utilify#readme">Readme</a></li>
                 <li><a href="https://github.com/imran-vz/Utilify">Source</a></li>
                 <li><a href="https://github.com/imran-vz/Utilify/issues">Issues</a></li>
@@ -1403,21 +1407,35 @@
 
     <script>
       (() => {
-        // ── A simulated network, drawn the way crates/utilify-core/src/icon.rs
-        //    draws the real icon (same sizes, slots and formatting).
-        const SLOTS = 24;
-        const BAR_PITCH = 2;
-        const BAR_W = 1.5;
-        const GRAPH_W = SLOTS * BAR_PITCH - (BAR_PITCH - BAR_W);
-        const TEXT_W = 47;
-        const BARS_BOTTOM = 11.5;
-        const BARS_TOP = 2;
-        const STUB_H = 0.75;
-        const BAR_Y = 14.5;
-        const BAR_H = 3;
-        const MIN_PEAK = 16000;
+        // ── A simulated Mac, drawn the way crates/utilify-core/src/strip.rs
+        //    draws the real strip: same glyphs, columns and formatting.
         const DISK_TOTAL = 494e9;
-        const DISK_USED = 0.76;
+        const DISK_USED = 0.62;
+        const FAN_MIN = 1350;
+        const FAN_MAX = 5777;
+        const READOUT_W = 23;
+        const GAP = 6;
+        const COLUMN_W = 29;
+        // The strip's 5×7 face: [width, seven rows], most significant bit leftmost.
+        const GLYPHS = {
+          0: [5, [0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e]],
+          1: [5, [0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e]],
+          2: [5, [0x0e, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1f]],
+          3: [5, [0x0e, 0x11, 0x01, 0x06, 0x01, 0x11, 0x0e]],
+          4: [5, [0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02]],
+          5: [5, [0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e]],
+          6: [5, [0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e]],
+          7: [5, [0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08]],
+          8: [5, [0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e]],
+          9: [5, [0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c]],
+          K: [5, [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11]],
+          M: [5, [0x11, 0x1b, 0x15, 0x15, 0x11, 0x11, 0x11]],
+          G: [5, [0x0e, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0e]],
+          "%": [5, [0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03]],
+          ".": [1, [0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01]],
+          "°": [3, [0x02, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00]],
+        };
+        const DISK_MARK = [0x0e, 0x1f, 0x1b, 0x1f, 0x0e];
 
         // format::rate_compact: a fixed-width rate, "  0K", " 12K", "1.2M", "120M".
         function compact(bps) {
@@ -1431,24 +1449,13 @@
           const n = v < 9.95 && i > 0 ? v.toFixed(1) : v.toFixed(0);
           return n.padStart(3, " ") + units[i];
         }
-        // format::rate_menu: seven characters, "  0KB/s", "9.2MB/s".
-        const menuRate = (bps) => compact(bps) + "B/s";
-        // format::rate: "12.3 MB/s", three significant figures.
-        function rate(bps) {
-          const units = ["B", "KB", "MB", "GB"];
-          let v = Math.max(0, bps);
-          let i = 0;
-          while (v >= 999.5 && i + 1 < units.length) {
-            v /= 1000;
-            i++;
-          }
-          const n = i === 0 ? v.toFixed(0) : v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : v.toFixed(0);
-          return `${n} ${units[i]}/s`;
-        }
+        // strip::rate_text: up to 500 B/s reads "0", since "0K" looks like "OK".
+        const rateText = (bps) => (bps <= 500 ? "0" : compact(bps).trim());
         const gb = (b) => `${(b / 1e9).toFixed(0)} GB`;
 
-        // Quiet background traffic with the occasional download or upload burst.
-        const history = [];
+        // Quiet background traffic with the occasional download or upload
+        // burst, and a temperature that follows the load.
+        let now = { down: 0, up: 0, celsius: 44, rpm: FAN_MIN };
         let burst = { down: 0, up: 0, left: 0 };
         function sample() {
           if (burst.left <= 0 && Math.random() < 0.16) {
@@ -1462,46 +1469,70 @@
           const jitter = () => 0.6 + Math.random() * 0.7;
           let down = 2000 + Math.random() * 9000;
           let up = 1200 + Math.random() * 4000;
-          if (burst.left > 0) {
+          const busy = burst.left > 0;
+          if (busy) {
             down += burst.down * jitter();
             up += burst.up * jitter();
             burst.left--;
           }
-          history.push({ down, up });
-          if (history.length > SLOTS) history.shift();
+          const target = busy ? 63 : 43;
+          const celsius = now.celsius + (target - now.celsius) * 0.25 + (Math.random() - 0.5);
+          const rpm = FAN_MIN + Math.max(0, celsius - 45) * 90;
+          now = { down, up, celsius, rpm };
         }
-        for (let i = 0; i < SLOTS; i++) sample();
+        sample();
 
-        // icon::tray_svg: drawn arrows and rate text, then one bar per
-        // download sample over the storage bar.
-        function traySvg() {
-          const width = GRAPH_W + TEXT_W;
-          const gx = width - GRAPH_W;
-          const last = history[history.length - 1];
-          let s = `<path d="M0.5 3 L5.5 3 L3 6.5 Z"/><path d="M0.5 15.5 L5.5 15.5 L3 12 Z" fill-opacity="0.75"/>`;
-          const font = `font-family="'Geist Mono', ui-monospace, monospace" font-size="8.5" text-anchor="end" xml:space="preserve"`;
-          s += `<text x="${TEXT_W - 4}" y="7.5" ${font}>${menuRate(last.down)}</text>`;
-          s += `<text x="${TEXT_W - 4}" y="16.5" ${font} fill-opacity="0.75">${menuRate(last.up)}</text>`;
-          const peak = Math.max(MIN_PEAK, ...history.map((p) => p.down));
-          const full = BARS_BOTTOM - BARS_TOP;
-          const missing = SLOTS - history.length;
-          for (let i = 0; i < SLOTS; i++) {
-            const p = history[i - missing];
-            const f = p ? Math.min(1, p.down / peak) : 0;
-            const [h, op] = f * full > STUB_H ? [f * full, 1] : [STUB_H, 0.35];
-            s += `<rect x="${(gx + i * BAR_PITCH).toFixed(2)}" y="${(BARS_BOTTOM - h).toFixed(2)}" width="${BAR_W}" height="${h.toFixed(2)}" fill-opacity="${op}"/>`;
+        // strip::draw, as SVG rects on the point grid.
+        function stripSvg() {
+          let s = "";
+          const rect = (x, y, w, h) => `<rect x="${x}" y="${y}" width="${w}" height="${h}"/>`;
+          function bitmap(x, y, w, rows) {
+            let out = "";
+            rows.forEach((bits, row) => {
+              for (let col = 0; col < w; col++) {
+                if ((bits >> (w - 1 - col)) & 1) out += rect(x + col, y + row, 1, 1);
+              }
+            });
+            return out;
           }
-          const r = BAR_H / 2;
-          s += `<rect x="${gx}" y="${BAR_Y}" width="${GRAPH_W}" height="${BAR_H}" rx="${r}" fill-opacity="0.3"/>`;
-          return { s, width, gx, r };
-        }
-        // Each SVG needs its own clip-path id.
-        function withDisk({ s, gx, r }, id) {
-          return (
-            s +
-            `<clipPath id="${id}"><rect x="${gx}" y="${BAR_Y}" width="${GRAPH_W}" height="${BAR_H}" rx="${r}"/></clipPath>` +
-            `<rect x="${gx}" y="${BAR_Y}" width="${(GRAPH_W * DISK_USED).toFixed(2)}" height="${BAR_H}" clip-path="url(#${id})"/>`
-          );
+          function text(str, right, top) {
+            const chars = [...str];
+            const width = chars.reduce((n, ch) => n + GLYPHS[ch][0], 0) + chars.length - 1;
+            let x = right - width;
+            let out = "";
+            for (const ch of chars) {
+              const [w, rows] = GLYPHS[ch];
+              out += bitmap(x, top, w, rows);
+              x += w + 1;
+            }
+            return out;
+          }
+          // A level bar: solid up to the reading, dots for the rest.
+          function bar(x, y, level) {
+            let out = "";
+            for (let col = 0; col < READOUT_W; col += 2) out += rect(x + col, y, 1, 1);
+            const filled = Math.round(Math.min(1, Math.max(0, level)) * READOUT_W);
+            return out + (filled ? rect(x, y, filled, 1) : "");
+          }
+          // The temperature over the fan speed, each with its bar.
+          s += text(`${now.celsius.toFixed(0)}°`, READOUT_W, 0) + bar(0, 9, (now.celsius - 30) / 70);
+          s += text(now.rpm.toFixed(0), READOUT_W, 11) + bar(0, 20, (now.rpm - FAN_MIN) / (FAN_MAX - FAN_MIN));
+          // The speed, in the colour of the busier direction, over the disk.
+          const x = READOUT_W + GAP;
+          const right = x + COLUMN_W;
+          const total = now.down + now.up;
+          let speed = text(rateText(total), right, 0);
+          if (total > 500) {
+            const down = now.down >= now.up;
+            for (let row = 0; row < 3; row++) {
+              const inset = down ? row : 2 - row;
+              speed += rect(x + inset, 2 + row, 5 - 2 * inset, 1);
+            }
+            speed = `<g fill="var(${down ? "--down" : "--up"})">${speed}</g>`;
+          }
+          s += speed;
+          s += bitmap(x, 12, 5, DISK_MARK) + text(`${Math.round(DISK_USED * 100)}%`, right, 11);
+          return s;
         }
 
         const tray = document.getElementById("trayIcon");
@@ -1510,18 +1541,17 @@
         const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
         function tick() {
           sample();
-          const icon = traySvg();
-          tray.innerHTML = withDisk(icon, "clipTray");
-          big.innerHTML = withDisk(icon, "clipBig");
-          // tray::tooltip: rates, then free space.
-          const last = history[history.length - 1];
+          const icon = stripSvg();
+          tray.innerHTML = icon;
+          big.innerHTML = icon;
+          // status::tooltip: free space.
           const free = DISK_TOTAL * (1 - DISK_USED);
-          tip.textContent = `↓ ${rate(last.down)}    ↑ ${rate(last.up)}\nDisk: ${gb(free)} free of ${gb(DISK_TOTAL)} (${Math.round(DISK_USED * 100)}% used)`;
+          tip.textContent = `Disk: ${gb(free)} free of ${gb(DISK_TOTAL)} (${Math.round(DISK_USED * 100)}% used)`;
         }
         tick();
         if (!reduced) setInterval(tick, 1000);
 
-        // ── Status item: left click toggles the dashboard, right click the
+        // ── Status item: left click toggles the deck, right click the
         //    menu, and hovering shows the tooltip.
         const desk = document.getElementById("desk");
         const item = document.getElementById("nwItem");
@@ -1589,13 +1619,13 @@
         });
         ctx.addEventListener("click", (e) => {
           e.stopPropagation();
-          if (e.target.textContent === "Open Dashboard") openPop();
+          if (e.target.textContent === "Open Utilify") openPop();
         });
         document.addEventListener("click", closeAll);
         document.addEventListener("keydown", (e) => {
           if (e.key === "Escape") closeAll();
         });
-        // Open the dashboard once the demo scrolls into view, so it's seen.
+        // Open the deck once the demo scrolls into view, so it's seen.
         new IntersectionObserver(
           (entries, obs) => {
             if (entries[0].isIntersecting) {
@@ -1606,71 +1636,88 @@
           { threshold: 0.6 },
         ).observe(desk);
 
-        // ── Dashboard screenshots with working tabs. Each tab is its own
-        //    screenshot; buttons over the tab bar swap them.
-        const TABS = {
-          overview: { h: 1192, alt: "Utilify dashboard, Overview tab: a two-minute rate graph, the current download and upload rates, storage, and keep-awake choices" },
-          network: { h: 1323, alt: "Utilify dashboard, Network tab: the rate graph, link speed and use, totals for the session, and a speed test result with latency idle and under load" },
-          storage: { h: 853, alt: "Utilify dashboard, Storage tab: a chart of used disk space over 30 days with a dashed trend line, and a storage bar" },
-          awake: { h: 1592, alt: "Utilify dashboard, Awake tab: ways to start a keep-awake session, session options, and quick settings" },
-          fans: { h: 1645, alt: "Utilify dashboard, Fans tab: presets, each fan with Auto, Constant and Sensor control, and the temperature sensors" },
-          settings: { h: 1645, alt: "Utilify dashboard, Settings tab: what the menu bar shows, storage colours, notifications and health checks" },
+        // ── Deck screenshots that work like the deck. Each view is its own
+        //    screenshot; buttons over the instruments and the rail swap them.
+        //    Regions are in the deck's own points (720 by 480).
+        const VIEWS = {
+          home: "Utilify's deck at rest: a network graph, a running download, storage as a block matrix, the temperature with both fans, and the keep-awake switch",
+          network: "The Network instrument zoomed: a two-minute graph of download and upload, current rates, totals since launch, and a speed test result with latency",
+          thermal: "The Thermal instrument zoomed: each fan with Auto, Constant and Sensor control, presets, and every temperature sensor",
+          storage: "The Storage instrument zoomed: used space as a block matrix, a chart of the last 30 days, and the warning and critical lines",
+          awake: "The Awake instrument zoomed: the switch, every way to start a keep-awake session, and its options",
+          downloads: "The Downloads instrument zoomed: a field for links, a file downloading with a map of its pieces, and the presets and options",
+          system: "System: what the menu bar shows, notifications, launch at login, and the health checks",
         };
-        const NAMES = Object.keys(TABS);
+        // [view it opens, left, top, right, bottom]
+        const HOME = [
+          ["network", 12, 12, 456, 200],
+          ["downloads", 12, 208, 456, 276],
+          ["storage", 12, 284, 456, 432],
+          ["thermal", 464, 12, 708, 220],
+          ["awake", 464, 228, 708, 432],
+          ["system", 646, 442, 708, 466],
+        ];
+        const RAIL = [
+          ["home", 12, 12, 136, 39],
+          ["network", 12, 48, 136, 126],
+          ["thermal", 12, 134, 136, 212],
+          ["storage", 12, 220, 136, 298],
+          ["awake", 12, 306, 136, 384],
+          ["downloads", 12, 392, 136, 432],
+          ["system", 12, 440, 136, 468],
+          ["home", 654, 28, 692, 50],
+        ];
+        const LABEL = { home: "Back to the grid" };
+        const NAMES = Object.keys(VIEWS);
         let preloaded = false;
         function preload() {
           if (preloaded) return;
           preloaded = true;
-          NAMES.forEach((t) => (new Image().src = `images/tab-${t}.webp`));
+          NAMES.forEach((v) => (new Image().src = `images/deck-${v}.webp`));
         }
         function tabbed(root, onChange) {
           const img = root.querySelector("img");
           const hit = document.createElement("div");
           hit.className = "hit";
-          const row = document.createElement("div");
-          row.className = "tabs";
-          row.setAttribute("role", "group");
-          row.setAttribute("aria-label", "Dashboard tabs");
-          const buttons = NAMES.map((t) => {
-            const b = document.createElement("button");
-            b.type = "button";
-            b.setAttribute("aria-label", t[0].toUpperCase() + t.slice(1));
-            b.addEventListener("click", () => set(t));
-            row.append(b);
-            return b;
-          });
-          hit.append(row);
+          hit.setAttribute("role", "group");
+          hit.setAttribute("aria-label", "Deck instruments");
           root.append(hit);
           root.addEventListener("pointerenter", preload, { once: true });
-          let current = "overview";
-          function set(t, quiet) {
-            current = t;
-            img.src = `images/tab-${t}.webp`;
-            img.height = TABS[t].h;
-            img.alt = TABS[t].alt;
-            root.classList.toggle("tall", TABS[t].h > 1300);
-            buttons.forEach((b, i) => b.setAttribute("aria-pressed", String(NAMES[i] === t)));
-            if (!quiet && onChange) onChange(t);
+          function set(view, quiet) {
+            img.src = `images/deck-${view}.webp`;
+            img.alt = VIEWS[view];
+            hit.replaceChildren(
+              ...(view === "home" ? HOME : RAIL).map(([to, l, t, r, b]) => {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.setAttribute("aria-label", LABEL[to] || to[0].toUpperCase() + to.slice(1));
+                if (to === view) btn.setAttribute("aria-pressed", "true");
+                btn.style.cssText = `left:${(l / 7.2).toFixed(2)}%;top:${(t / 4.8).toFixed(2)}%;width:${((r - l) / 7.2).toFixed(2)}%;height:${((b - t) / 4.8).toFixed(2)}%`;
+                btn.addEventListener("click", () => set(to));
+                return btn;
+              }),
+            );
+            if (!quiet && onChange) onChange(view);
           }
-          set("overview", true);
+          set("home", true);
           return set;
         }
-        // Clicks inside the popover switch tabs instead of closing it.
+        // Clicks inside the popover change the view instead of closing it.
         pop.addEventListener("click", (e) => e.stopPropagation());
         tabbed(pop);
 
-        // The list beside the second screenshot switches it too, and marks
-        // every item about the tab on show.
+        // The list under the second screenshot switches it too, and marks
+        // the instrument on show.
         const items = [...document.querySelectorAll(".dash-list li[data-tab]")];
         const mark = (t) => items.forEach((li) => li.setAttribute("aria-pressed", String(li.dataset.tab === t)));
         const showTab = tabbed(document.getElementById("dashShot"), mark);
-        mark("overview");
         items.forEach((li) => {
           const pick = () => {
             preload();
-            showTab(li.dataset.tab);
-            // On narrow screens the screenshot sits above the list; bring it
-            // into view if it has scrolled off.
+            // Picking the instrument on show goes back to the grid.
+            showTab(li.getAttribute("aria-pressed") === "true" ? "home" : li.dataset.tab);
+            // On narrow screens the screenshot can be off screen; bring it
+            // into view.
             const r = document.getElementById("dashShot").getBoundingClientRect();
             if (r.bottom < 80 || r.top > innerHeight) {
               document.getElementById("dashShot").scrollIntoView({ block: "start", behavior: reduced ? "auto" : "smooth" });
